@@ -14,7 +14,7 @@ local MODULES = {
     "io",
     "instructions",
     "saves",
-    "source_fixes",
+    "exits",
 }
 
 -- package.path の各場所で zilrt/<名前>.lua を探す (require と同じ場所を探す)

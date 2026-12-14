@@ -241,6 +241,7 @@ function ZG.RESTART()
     if _initial_snapshot == nil then os.exit(0) end
     ZG._restore_snapshot(_initial_snapshot)
     _upper_window = false
+    reset_upper_screen()
     local seed = os.getenv("ZILPY_RNG_SEED")
     if seed and seed ~= "" then _test_rng_seed(seed) end  -- 新しいプロセスと同じ乱数の並び
     ZG.GO()
@@ -249,16 +250,44 @@ end
 function ZG.USL() return true end
 function ZG.VERIFY() return true end
 function ZG.DIRIN() return true end
--- 出力するウィンドウを選ぶ。上のウィンドウ (1) への出力は捨てる (ZilRuntime.py と同じ)
+-- 出力するウィンドウを選ぶ。上のウィンドウ (1) への出力は上のウィンドウの画面に書き、
+-- カーソルは左上に戻る (ZilRuntime.py の screen.py と同じ)
 function ZG.SCREEN(window)
     _upper_window = (tonumber(window) == 1)
+    if _upper_window then _upper_row, _upper_col = 1, 1 end
     return true
 end
-function ZG.CLEAR() return true end
+-- ウィンドウを消す。-1・-2・1 で上のウィンドウの画面を消す。打ち込み済みのキーは捨てる
+function ZG.CLEAR(window)
+    window = tonumber(window) or -1
+    _pending_keys = {}
+    if window == -1 or window == -2 or window == 1 then
+        _upper_screen = {}
+        _upper_row, _upper_col = 1, 1
+    end
+    return true
+end
 function ZG.SPLIT() return true end
-function ZG.CURSET() return true end
+-- 上のウィンドウのカーソルを動かす (行・桁は 1 始まり。負の行は無視する)
+function ZG.CURSET(row, col)
+    row, col = tonumber(row), tonumber(col) or 1
+    if row ~= nil and row > 0 then
+        _upper_row, _upper_col = row, math.max(col, 1)
+    end
+    return true
+end
 function ZG.HLIGHT() return true end
 function ZG.BUFOUT() return true end
-function ZG.ERASE() return true end
+-- 上のウィンドウで、カーソルから行の終わりまでを消す
+function ZG.ERASE(value)
+    if _upper_window and (tonumber(value) or 1) == 1 then
+        local line = _upper_screen[_upper_row]
+        if line ~= nil then
+            for c = #line, _upper_col, -1 do line[c] = nil end
+            _upper_dirty = true
+        end
+    end
+    return true
+end
 function ZG.BLOAT() return true end
 function ZG.GC() return true end

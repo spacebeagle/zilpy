@@ -60,6 +60,7 @@ def RESTART() -> None:
     restore_snapshot(ctx.io.initial_snapshot)
     ctx.random = _new_random()
     ctx.io.upper_window = False
+    reset_upper_screen(ctx.io)
     ZG.GO()
     QUIT()
 
@@ -451,6 +452,9 @@ from .context import (  # noqa: E402  (呼ぶときにだけ要る名前。循�
 )
 from .objects import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
     ZObject,
+)
+from .screen import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
+    reset_upper_screen,
 )
 from .vocab import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
     _PROVIDERS,

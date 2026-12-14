@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import inspect
 import json
 import queue
 import sys
@@ -162,15 +163,17 @@ class GameSession:
     スレッド間で状態が食い違うことはない。
     """
 
-    def __init__(self, game_dir: Path, entry: str) -> None:
+    def __init__(self, game_dir: Path, entry: str, decision_hook: Any | None = None) -> None:
         """セッションを作る (ゲームはまだ読み込まない)。
 
         Args:
             game_dir: 変換したゲームのディレクトリ (out/zork1 など)。
             entry: 起動するモジュール名 (zork1 など)。
+            decision_hook: 任意の SemanticDecisionHook (None なら AI 未使用)。
         """
         self.game_dir = game_dir
         self.entry = entry
+        self.decision_hook = decision_hook
         self._commands: queue.Queue[Any] = queue.Queue()
         self._output: list[str] = []
         self._lock = threading.Lock()
@@ -196,12 +199,21 @@ class GameSession:
         # ZilGlobal を使う (変換したコードと同じものを読み込むため)
         sys.path.insert(0, str(self.game_dir))
         runtime = importlib.import_module("ZilRuntime")
-        runtime.set_io(
-            output=self._write,
-            input_line=self._read_line,
-            embedded=True,
-            save_file=self.game_dir / f"{self.entry}-mcp{runtime.SAVE_SUFFIX}",
-        )
+        set_io_kwargs: dict[str, Any] = {
+            "output": self._write,
+            "input_line": self._read_line,
+            "embedded": True,
+            "save_file": self.game_dir / f"{self.entry}-mcp{runtime.SAVE_SUFFIX}",
+        }
+        if self.decision_hook is not None:
+            if "decision_hook" in inspect.signature(runtime.set_io).parameters:
+                set_io_kwargs["decision_hook"] = self.decision_hook
+            else:
+                print(
+                    "[DecisionModel] このゲームの ZilRuntime は decision_hook に未対応のため通常モードで起動します。",
+                    file=sys.stderr,
+                )
+        runtime.set_io(**set_io_kwargs)
         importlib.import_module(self.entry)
         runtime.ZG._link()
         self._runtime = runtime
@@ -749,11 +761,34 @@ def _detect_entry(game_dir: Path) -> str:
     return default_name
 
 
+def _init_decision_hook(args: argparse.Namespace) -> Any | None:
+    """--d1 指定時のみ DecisionModel フックを初期化する。未接続でもゲームは止めない。"""
+    if not args.d1:
+        return None
+    try:
+        from SemanticDecisionHook import create_d1_hook
+
+        hook = create_d1_hook(base_url=args.d1_url, auto_start=args.d1_auto_start)
+        if not args.d1_auto_start and not hook.backend.is_healthy():
+            print(
+                f"[DecisionModel] {args.d1_url} に接続できないため通常モードで起動します。",
+                file=sys.stderr,
+            )
+            return None
+        return hook
+    except Exception as exc:
+        print(f"[DecisionModel] 初期化をスキップします: {exc}", file=sys.stderr)
+        return None
+
+
 def main() -> None:
     """コマンドライン引数を読み、MCP サーバーを起動する。"""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("game_dir", help="変換したゲームのディレクトリ (例: out/zork1)")
     parser.add_argument("--entry", help="起動するモジュール名 (省略時は自動判定)")
+    parser.add_argument("--d1", action="store_true", help="DecisionModel (d1-2B) 連携を有効にする")
+    parser.add_argument("--d1-url", default="http://127.0.0.1:8081", help="DecisionModel サーバーの URL")
+    parser.add_argument("--d1-auto-start", action="store_true", help="DecisionModel サーバー未起動時に自動起動する")
     args = parser.parse_args()
 
     game_dir = Path(args.game_dir)
@@ -769,7 +804,8 @@ def main() -> None:
     # 通常の出力は標準エラーへ回す
     protocol_out = sys.stdout.buffer
     sys.stdout = sys.stderr
-    session = GameSession(game_dir, entry)
+    decision_hook = _init_decision_hook(args)
+    session = GameSession(game_dir, entry, decision_hook=decision_hook)
     server = McpServer(session, protocol_out)
     try:
         server.serve(sys.stdin.buffer)

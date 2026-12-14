@@ -3,7 +3,36 @@
 import sys
 
 from zilpy.front.lexer import Lexer
-from zilpy.front.nodes import Span, Token, ZExp, ZList, ZNode, ZString, ZSymbol
+from zilpy.front.nodes import Span, Token, ZExp, ZList, ZNode, ZString, ZSymbol, is_ignorable
+
+# 別名で書かれる MDL の定義フォームと、その正式な名前
+MDL20_ALIASES: dict[str, str] = {"DEFINE20": "DEFINE", "SETG20": "SETG"}
+# MDL のルートの名前空間 (`!-`) を明示して書かれる組み込み。名前空間を外した名前と同じ
+# (例: Suspect の <NTH!- .GT ...>。!- を一律には外さない: RETURN!- などは別の意味で残る)
+ROOT_ALIASES: dict[str, str] = {"NTH!-": "NTH"}
+# MDL-ZIL (MDL と同じファイルに書く ZIL) で、MDL の同じ名前の関数と区別するために Z を付けて
+# 書く ZIL の命令と、MDL の MSETG (値の変わらない SETG。ZIL の CONSTANT に当たる)。
+# Bureaucracy・Sherlock だけが使う。作品が定義している名前 (Bureaucracy の ZABS、各作品の
+# ZMEMQ) は入れない
+MDL_ZIL_ALIASES: dict[str, str] = {
+    "ZGET": "GET",
+    "ZPUT": "PUT",
+    "ZGETB": "GETB",
+    "ZPUTB": "PUTB",
+    "ZREST": "REST",
+    "ZBACK": "BACK",
+    "ZCRLF": "CRLF",
+    "ZPRINT": "PRINT",
+    "ZPRINTB": "PRINTB",
+    "ZRANDOM": "RANDOM",
+    "ZREMOVE": "REMOVE",
+    "ZAPPLY": "APPLY",
+    "ZBUFOUT": "BUFOUT",
+    "ZREAD": "READ",
+    "ZSAVE": "SAVE",
+    "ZRESTORE": "RESTORE",
+    "MSETG": "CONSTANT",
+}
 
 
 class Parser:
@@ -106,6 +135,12 @@ class Parser:
                 # `#TYPE expr` (例: #DECL ((X) FIX)) は直後の式と組にする
                 item = self.parse_expr()
                 return ZExp(token.value.upper(), item, token.span)
+            upper = token.value.upper()
+            alias = MDL20_ALIASES.get(upper) or ROOT_ALIASES.get(upper) or MDL_ZIL_ALIASES.get(upper)
+            if alias is not None:
+                # TOPS-20 版 MDL 向けの DEFINE20・SETG20 は DEFINE・SETG と同じ
+                # (Bureaucracy・Sherlock)。以降の処理が区別しなくて済むよう、読んだ時点で置き換える
+                return ZSymbol(alias, token.span)
             return ZSymbol(token.value, token.span)
         if typ == "EXP":
             token = self._eat("EXP")
@@ -136,6 +171,12 @@ class Parser:
                 )
             items.append(self.parse_expr())
         close_tok = self._eat(close_t)
+        if kind == "angle" and items and is_ignorable(items[0]):
+            # <;GETB GET .PT ,REXIT> のように先頭をコメントにした形は、コメントの次の要素が
+            # フォームの頭になる (Nord and Bert の V-WALK)。頭を先頭に出して、コメントは後ろに残す
+            head = next((i for i, item in enumerate(items) if not is_ignorable(item)), None)
+            if head is not None:
+                items.insert(0, items.pop(head))
         # span は開き括弧から閉じ括弧までを覆う
         span = Span(
             open_tok.span.start,

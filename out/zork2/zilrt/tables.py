@@ -267,9 +267,23 @@ def TABLE(*items: Any) -> Table:
     is_string = "STRING" in flags
     if is_string:
         values = _expand_string_table(values)
+    byte = "BYTE" in flags or is_string
     if "LENGTH" in flags:
-        values = (len(values), *values)
-    return Table.of(values, byte=("BYTE" in flags or is_string))
+        values = (_table_length(values, byte), *values)
+    return Table.of(values, byte=byte)
+
+
+def _table_length(values: tuple[Any, ...], byte: bool) -> int:
+    """(LENGTH) テーブルの先頭に置く要素数。
+
+    ワードのテーブルでは、#BYTE の要素を数えない。Bureaucracy の
+    <TABLE (LENGTH PATTERN (BYTE [REST WORD])) #BYTE 0 "a" "b" "c"> は、元のソースの注記
+    (parser.zil の PICK-NEXT: "length=number of strings, with an extra byte after the length")
+    とコンパイル済みの b.z4 のどちらでも長さ 3 になっている。
+    """
+    if byte:
+        return len(values)
+    return sum(1 for value in values if not isinstance(value, TBYTE))
 
 
 PTABLE = TABLE
@@ -288,7 +302,8 @@ def LTABLE(*items: Any) -> Table:
     is_string = "STRING" in flags
     if is_string:
         values = _expand_string_table(values)
-    return Table.of((len(values), *values), byte=("BYTE" in flags or is_string))
+    byte = "BYTE" in flags or is_string
+    return Table.of((_table_length(values, byte), *values), byte=byte)
 
 
 PLTABLE = LTABLE
@@ -379,23 +394,29 @@ def _address(table: Any) -> Any:
     """テーブルとして渡された値が数値なら、対応するメモリに置き換える。
 
     ZIL では <GET 0 8> のようにアドレス 0 で Z-machine のヘッダーを指す。
-    ZilPy が再現しているのはヘッダーだけなので、0 以外の数値はエラーにする
-    (変数の初期化漏れなどで数値が渡されたとき、黙ってヘッダーを読み書き
-    しないようにするため)。
+    ZilPy が再現しているのはヘッダーだけなので、ヘッダーの中 (0〜63) のアドレスは
+    ヘッダーをその位置からずらしたものとして読み書きし、それより大きい数値はエラーにする
+    (変数の初期化漏れなどで数値が渡されたとき、黙って別の値を読み書きしないようにするため)。
+    Seastalker は海の地形を表す数値 1 (SEA-TERRAIN) に <GET ,NOW-TERRAIN 0> をするので、
+    アドレス 1 を読む。
 
     Args:
         table: GET / PUT / GETB / PUTB に渡されたテーブル。
 
     Returns:
-        数値 0 (False を含む) ならヘッダー、それ以外はそのままの値。
+        数値 0 (False を含む) ならヘッダー、ヘッダーの中の数値ならその位置からのヘッダー、
+        それ以外はそのままの値。
 
     Raises:
-        ZilError: 0 以外の数値の場合。
+        ZilError: ヘッダーの外を指す数値の場合。
     """
     if isinstance(table, int):
+        header = get_context().world.header
         if table == 0:
-            return get_context().world.header  # アドレス 0 は Z-machine のヘッダー
-        raise ZilError(f"memory address {table} is not supported (only 0: the header)")
+            return header  # アドレス 0 は Z-machine のヘッダー
+        if 0 < table < header.size():
+            return Table(header.cells, header.offset + table, header.owner)
+        raise ZilError(f"memory address {table} is not supported (only the header: 0-{header.size() - 1})")
     return table
 
 
@@ -413,8 +434,33 @@ def GET(table: Table | Sequence[Any], index: int) -> Any:
         return _WordText(table, index)  # 辞書エントリの符号化された文字
     table = _address(table)
     if isinstance(table, Table):
-        return table.read(index * 2)
+        return _word_from_bytes(table, index * 2, table.read(index * 2))
     return table[index]
+
+
+def _word_from_bytes(table: Table, pos: int, value: Any) -> Any:
+    """2 つのバイトとして書かれたワードを、Z-machine と同じく上位・下位を合わせて読む。
+
+    セルはバイト位置ごとに値を持ち、PUT で書いたワードは次のセルが None になる。
+    次のセルにもバイトの値があれば、PUTB で 1 バイトずつ書いた (またはバイトの表の) ワードなので、
+    上位バイト * 256 + 下位バイトにする。例: READ が lexv に書く単語の長さと位置を
+    Bureaucracy の GET-CABWORD が <ZGET ,P-LEXV n> で 1 ワードとして読む (長さ * 256 + 位置)。
+
+    Args:
+        table: テーブル。
+        pos: ワードのバイト位置。
+        value: pos のセルの値。
+
+    Returns:
+        ワードの値。
+    """
+    if type(value) is int and 0 <= value <= 0xFF:
+        index = table.offset + pos + 1
+        if 0 <= index < len(table.cells):
+            low = table.cells[index]
+            if type(low) is int and 0 <= low <= 0xFF:
+                return (value << 8) | low
+    return value
 
 
 def PUT(table: Table, index: int, value: Any) -> bool:

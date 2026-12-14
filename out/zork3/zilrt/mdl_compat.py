@@ -119,16 +119,21 @@ def GASSIGNED_p(name: str) -> bool:
     return False
 
 
-def NTH(seq: Sequence[Any], index: int) -> Any:
+def NTH(seq: "Sequence[Any] | Table", index: int) -> Any:
     """1 始まりで index 番目の要素を返す (MDL の NTH)。
 
+    テーブルなら、index - 1 をバイト位置として読む (MDL で ZIL を動かすときの表の読み方。
+    例: Suspect の <NTH!- .GT <+ 1 <* ,GOAL-FUNCTION 2>>> は <GET .GT ,GOAL-FUNCTION> と同じ)。
+
     Args:
-        seq: シーケンス。
+        seq: シーケンス、またはテーブル。
         index: 1 始まりの位置。
 
     Returns:
         要素の値。
     """
+    if isinstance(seq, Table):
+        return seq.read(index - 1)
     return seq[index - 1]
 
 
@@ -195,4 +200,7 @@ def ERROR(*args: Any) -> None:
 # ほかのモジュールの名前 (関数の中からだけ使う)。循環 import を避けるため末尾で読む
 from .context import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
     ZilError,
+)
+from .tables import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
+    Table,
 )

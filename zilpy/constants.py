@@ -81,6 +81,7 @@ ARITH_OPS: dict[str, str] = {
     "ANDB": "&",
     "BOR": "|",
     "ORB": "|",
+    "XORB": "^",  # 排他的論理和 (Bureaucracy の <XORB .FIELD -1>)
 }
 ZERO_TESTS: dict[str, str] = {"0?": "0", "ZERO?": "0", "1?": "1"}
 # 変数を増減してから比較するフォーム: (増減の演算子, 比較演算子)
@@ -126,7 +127,33 @@ WORD_PREFIX = "W?"
 COMPILER_GLOBALS: frozenset[str] = frozenset(
     {"VERBS", "ACTIONS", "PREACTIONS", "PREPOSITIONS"}
 )
+# ソースのどこにも定義がなく、Infocom のライブラリやコンパイラ (ZILCH) が用意していた名前と、
+# その定義。参照があって定義がないときだけ、入口のファイルの先頭に足す (ZilPy.py)。
+# - FATAL-VALUE: 新しいパーサーのライブラリの定数 (Bureaucracy は定義のファイルが残っていない。
+#   同じライブラリの Sherlock の constants.zil は <SETG20 FATAL-VALUE 2>。RFATAL の値と同じ)
+# - LONG-WORD-TABLE: <LONG-WORDS?> のとき ZILCH が作る、切り詰められた単語の全文の表。ZilPy の
+#   辞書の単語は切り詰めない (PRINTB が全文を出す) ので、空の表 (要素数 0)
+LIBRARY_DEFINITIONS: dict[str, str] = {
+    "FATAL-VALUE": "<CONSTANT FATAL-VALUE 2>",
+    "LONG-WORD-TABLE": "<CONSTANT LONG-WORD-TABLE <TABLE 0>>",
+}
 PART_PREFIXES: tuple[str, ...] = ("PS?", "P1?")
+# 品詞の定数の値 (runtime/python/zilrt/vocab.py・runtime/lua の PS_*・P1_* と同じ)。
+# コンパイル時の評価器が、マクロの中の比較に使う (Bureaucracy の WT? の <G? .B1 4>)
+PART_OF_SPEECH_VALUES: dict[str, int] = {
+    "PS?OBJECT": 128,
+    "PS?VERB": 64,
+    "PS?ADJECTIVE": 32,
+    "PS?DIRECTION": 16,
+    "PS?PREPOSITION": 8,
+    "PS?BUZZ-WORD": 4,
+    "P1?OBJECT": 128,
+    "P1?VERB": 3,
+    "P1?ADJECTIVE": 2,
+    "P1?DIRECTION": 1,
+    "P1?PREPOSITION": 0,
+    "P1?BUZZ-WORD": 0,
+}
 # 辞書や構文の宣言から実行時に番号が決まる記号定数 (ランタイムの SYMBOL で求める)
 # V?: 動詞のアクション、ACT?: 動詞の単語の番号、PR?: 前置詞、A?: 形容詞
 SYMBOLIC_PREFIXES: tuple[str, ...] = ("V?", "ACT?", "PR?", "A?")
@@ -135,10 +162,6 @@ SYMBOL_FUNCTION = "SYMBOL"
 # 素の文字列だと <GETB ,W?INTNUM 4> のような品詞の参照ができない
 WORD_FUNCTION = "WORD"
 # 条件分岐の中に現れても、式ではなく定義として変換するフォーム
-# 効果音を鳴らす作品のルーチン。ZilPy は効果音を出さないので、本体を何もしない (真を返す)
-# 関数にする (Lurking Horror の SOUNDS は、最初の効果音のときに "[Use $SOUND ...]" と表示し、
-# 効果音の状態を SOUND-FLAG に書く。どちらも効果音がなければ要らない)
-SILENT_ROUTINES: frozenset[str] = frozenset({"SOUNDS"})
 NESTED_DECLARATION_FORMS: frozenset[str] = frozenset(
     {
         "ROUTINE",
@@ -180,6 +203,29 @@ NOOP_DIRECTIVES: frozenset[str] = frozenset(
         "ZSTR-ON",
         "ZSTR-OFF",
         "TELL-TOKENS",
+        # ZILCH のメモリ配置・最適化・ビルド環境向けの指示 (Bureaucracy・Sherlock・Nord and Bert など)。
+        # 同じ種類の FREQUENT-WORDS? は、ランタイムの FREQUENT_WORDS_p() (何もしない) で扱う
+        "FUNNY-GLOBALS?",
+        "PUT-PURE-HERE",
+        "CHECKPOINT",
+        "DEFAULTS-DEFINED",
+        # MDL の対話環境向けのもの: <IMAGE 7> はベルを鳴らすだけ (Starcross)、
+        # <LINK '<INSERT-FILE ...> "F" <ROOT>> はキー操作の短縮 (Hollywood Hijinx。
+        # 同じファイルは後で改めて INSERT-FILE される)
+        "IMAGE",
+        "LINK",
+        # フラグの別名。別名は変換前に元のフラグ名へ置き換える (ZilPy.py の ProjectBuilder)
+        "BIT-SYNONYM",
+        # MDL のパッケージの区切りと、MDL のライブラリの読み込み (Bureaucracy の
+        # <ZSECTION "BANKDEFS"> ... <ENDSECTION>、<USE "NEWSTRUC">)。ZilPy は全ファイルの定義を
+        # 走査してから変換する。NEWSTRUC の DEFSTRUCT は別に扱う
+        "ZSECTION",
+        "ZZSECTION",
+        "ENDSECTION",
+        "USE",
+        # 次のルーチンのコンパイラへの指定 (Bureaucracy の <ROUTINE-FLAGS CLEAN-STACK?>。
+        # スタックの使い方の最適化)。生成コードの意味は変わらない
+        "ROUTINE-FLAGS",
     }
 )
 # 作品の開始ルーチン。ZilMcp.py / ZilMcp.lua はこの名前を決め打ちしている

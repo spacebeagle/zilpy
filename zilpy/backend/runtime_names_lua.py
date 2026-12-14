@@ -1,4 +1,4 @@
-"""ZilRuntime.lua の公開名 (143 個)。tools/runtime_names.py が書き出す。手で直さない。
+"""ZilRuntime.lua の公開名 (145 個)。tools/runtime_names.py が書き出す。手で直さない。
 
 ローカル変数の名前がこれとぶつかると、変換器は末尾に `_l` を付ける (zilpy.front.nodes.local_name)。
 """
@@ -21,6 +21,7 @@ RUNTIME_NAMES: frozenset[str] = frozenset({
     "BTST",
     "BUFOUT",
     "BUZZ",
+    "BXOR",
     "CLEAR",
     "COPYT",
     "CRLF",
@@ -142,6 +143,7 @@ RUNTIME_NAMES: frozenset[str] = frozenset({
     "VERSION",
     "VOC",
     "WORD",
+    "XORB",
     "ZERO_p",
     "ZGET",
     "ZSTR_OFF",

@@ -53,7 +53,7 @@ Lua 版では、算術やビット演算をランタイムの関数 (`ZG.ADD` �
 
 ほかに、次のことも決めました。
 
-- **効果音:** `IFSOUND` の中のコードは作品の定義どおりに入れ、効果音を鳴らすルーチン (Lurking Horror の `SOUNDS`) は、何もしない関数にします (`zilpy/constants.py` の `SILENT_ROUTINES`)。
+- **効果音:** `IFSOUND` の中のコードは作品の定義どおりに入れ、効果音を鳴らすルーチン (Lurking Horror の `SOUNDS`) は、何もしない関数にします (2026 年 12 月に、変換器ではなく `ZilSetup.py` のソースの補正に移しました)。
 - **元の ZIL の位置の注記とコメント:** 既定で出力します。`--no-zil-locations`・`--no-zil-comments`・`--no-macro-comments` で消せます。ZIL の原文の埋め込み (`--zil-source`) は既定ではオフです。原文がそのまま入るので、ライセンスのない作品では、生成物を配布しないときだけ使います。
 
 ## 残っていること

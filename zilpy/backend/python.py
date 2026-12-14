@@ -12,6 +12,7 @@ from zilpy.constants import (
     BUILTIN_TELL_PRINTERS,
     COMPARE_OPS,
     DECLARATION_FORMS,
+    ESCAPE_RE,
     GLOBAL_MODULE,
     GLOBALS_NAME,
     INC_TESTS,
@@ -40,6 +41,7 @@ from zilpy.front.nodes import (
     ZNode,
     ZString,
     ZSymbol,
+    char_literal,
     contains_bare_again,
     form_name,
     is_false_constant,
@@ -233,14 +235,17 @@ class ZilToPythonTranscoder(TranscoderBase):
         if skipped is not None:
             return skipped
         rest = items[2:]
+        activation = None
         if isinstance(rest[0], ZSymbol) and len(rest) > 1:
-            rest = rest[1:]  # 活性化名 (activation) は無視する
+            # 活性化名 (activation)。<RETURN 値 .活性化名> はルーチンから戻る (_stmt_return)
+            activation = rest[0].text.upper()
+            rest = rest[1:]
         args_node, body = rest[0], rest[1:]
-        body, silenced = self._silenced_body(items[1].text, body)
-        block_body = body if silenced else self._body_with_comments(node, args_node, body)
+        block_body = self._body_with_comments(node, args_node, body)
 
-        saved = (self._in_function, self._loops, self._temp_count)
+        saved = (self._in_function, self._loops, self._temp_count, self._routine_activation)
         self._in_function, self._loops = True, []
+        self._routine_activation = activation
         self._temp_count = 0
         try:
             params, prologue, bound = self._routine_params(args_node)
@@ -254,11 +259,11 @@ class ZilToPythonTranscoder(TranscoderBase):
             else:
                 body_lines = self._block(block_body, RETURN_MODE)
         finally:
-            self._in_function, self._loops, self._temp_count = saved
+            self._in_function, self._loops, self._temp_count, self._routine_activation = saved
         prologue = prologue + self._undeclared_locals(body, bound, body_lines)
 
         name = to_identifier(items[1].text)
-        return silenced + [
+        return [
             f"@{GLOBALS_NAME}.routine({items[1].text!r})",
             f"def {name}({', '.join(params)}):",
             self._indent(prologue + body_lines),
@@ -516,6 +521,8 @@ class ZilToPythonTranscoder(TranscoderBase):
                 and isinstance(parts[1], ZSymbol)
             ):
                 key = repr("LOC")  # (IN X) は親。方向 IN の出口と区別する
+            if isinstance(head, ZSymbol):
+                self._record_object_property_words(head.text.upper(), parts[1:])
             if isinstance(head, ZSymbol) and head.text.upper() in ATOM_PROPERTIES:
                 values = [self._datum(part) for part in parts[1:]]
             elif (
@@ -851,7 +858,9 @@ class ZilToPythonTranscoder(TranscoderBase):
         if text == "T":
             return "True"
         if len(text) == 2 and text.startswith("\\"):
-            return repr(text[1])  # !\X は文字リテラル
+            # !\X は文字リテラル。ZILCH と同じく文字コード (数) にする。入力された文字 (数) と
+            # 比べられる (Bureaucracy の computer.zil の <L=? <CHTYPE .CHAR FIX> !\ >・<==? .CHAR !\?>)
+            return str(ord(text[1]))
         octal = OCTAL_RE.fullmatch(text)
         if octal:
             return str(int(octal.group(1), 8))  # *3777* は 8 進数
@@ -865,6 +874,9 @@ class ZilToPythonTranscoder(TranscoderBase):
         # ZG の属性として参照する
         if ident in self.global_names:
             return f"{GLOBALS_NAME}.{ident}"
+        if text.upper() in (",FALSE", ",TRUE"):
+            # 定義のない ,FALSE・,TRUE は偽・真 (Plundered Hearts の <RETURN ,FALSE>)
+            return "False" if text.upper() == ",FALSE" else "True"
         return ident
 
     def _symbolic_constant(self, name: str) -> str | None:
@@ -884,7 +896,10 @@ class ZilToPythonTranscoder(TranscoderBase):
         if name.startswith(PROPERTY_PREFIX):
             return repr(name[len(PROPERTY_PREFIX) :])
         if name.startswith(WORD_PREFIX):
-            return f"{WORD_FUNCTION}({name[len(WORD_PREFIX) :].lower()!r})"
+            # W?THERE\'S のエスケープ (\') を外す。辞書の単語は "there's" で登録されている
+            word_text = ESCAPE_RE.sub(r"\1", name[len(WORD_PREFIX) :])
+            self._record_word_literal(word_text)
+            return f"{WORD_FUNCTION}({word_text.lower()!r})"
         if name.startswith(PART_PREFIXES):
             return to_identifier(name)  # PS_VERB など。値はランタイムが定義する
         if name.startswith(SYMBOLIC_PREFIXES):
@@ -918,6 +933,7 @@ class ZilToPythonTranscoder(TranscoderBase):
         head = to_identifier(name)
         # 宣言のフォーム (VERB? など)。作品の定義で組み込みを上書きした関数なら、ふつうの呼び出し
         if name in DECLARATION_FORMS and self._names.call(head) != GAME:
+            self._record_declaration_words(name, args)
             return f"{head}({', '.join(self._datum(arg) for arg in args)})"
         if name in TABLE_FORMS:
             return f"{head}({', '.join(self._table_args(name, args))})"
@@ -1076,6 +1092,9 @@ class ZilToPythonTranscoder(TranscoderBase):
         Returns:
             Python の式。
         """
+        char = char_literal(node)
+        if char is not None:
+            return repr(char)  # TELL の文字リテラルは、その文字を表示する (ZILCH の PRINTC)
         if isinstance(node, ZSymbol) and not node.text.startswith((",", ".")):
             mapped = self._tell_indicator(node.text.upper())
             if mapped is not None:

@@ -6,25 +6,58 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from zilpy.front.compiler import ZilCompiler
-from zilpy.constants import COMPILER_GLOBALS, GLOBAL_MODULE, GLOBALS_NAME, RUNTIME_MODULE, RUNTIME_TELL_TOKENS
+from zilpy.front.compiler import ZilCompiler, parse_source
+from zilpy.constants import (
+    COMPILER_GLOBALS,
+    GLOBAL_MODULE,
+    GLOBALS_NAME,
+    LIBRARY_DEFINITIONS,
+    RUNTIME_MODULE,
+    RUNTIME_TELL_TOKENS,
+)
 from zilpy.constants import ENTRY_ROUTINE as ZILPY_ENTRY_ROUTINE
 from zilpy.backend.global_file import ZilGlobalFile
 from zilpy.backend.lua_global_file import ZilLuaGlobalFile
-from zilpy.front.nodes import ZString, form_name, is_ignorable, to_identifier
+from zilpy.front.nodes import ZNode, ZString, form_name, is_ignorable, to_identifier
 from zilpy.compiletime.project import (
+    DEFINE20_RE,
+    SETG20_RE,
+    answer_load_prompts,
+    apply_compile_time_results,
+    evaluate_compile_time_forms,
+    referenced_globals,
+    collect_bit_synonyms,
     collect_flag_defaults,
     collect_flag_names,
+    rename_bit_synonyms,
+    resolve_bit_synonyms,
     collect_replaced_definitions,
     collect_global_names,
+    OBJECT_TABLE_NAME,
+    collect_direction_names,
+    collect_global_variables,
+    collect_object_order,
     collect_object_names,
+    collect_significant_chars,
     collect_static_values,
     collect_tell_indicators,
     collect_zstart,
+    drop_loaded_includes,
+    drop_oblist_forms,
+    expand_define_globals,
+    expand_defstructs,
+    rewrite_define_globals_access,
+    rewrite_defstruct_access,
+    rewrite_global_sets,
+    rewrite_non_exit_to,
+    rewrite_object_number_loops,
+    uses_object_numbers,
+    strip_adecls,
 )
 from zilpy.compiletime.macro_registry import MacroRegistry
 from zilpy.compiletime.errors import ConversionError
 from zilpy.compiletime.sourcemap import ZilMap
+from zilpy.compiletime.zildict import ZilDict
 from zilpy.compiletime.tell import tell_expansion_tokens, tell_indicators_from_macro
 from zilpy.compiletime.names import name_report
 from zilpy.backend import runtime_names_lua, runtime_names_python
@@ -54,6 +87,8 @@ LUA_RUNTIME_FILE = RUNTIME_DIR / "lua" / f"{RUNTIME_MODULE}.lua"
 RUNTIME_PACKAGE = "zilrt"
 # 生成コードの名前と、元の ZIL の名前・位置の対応表 (refactor-plan.md §2.4)
 ZILMAP_FILE = "zilmap.json"
+# 全バックエンド共通の語彙辞書 (zildict.json)
+ZILDICT_FILE = "zildict.json"
 
 
 def copy_runtime(target: str, out_path: Path) -> None:
@@ -136,6 +171,10 @@ class ProjectBuilder:
         self.zil_source = False
         # 生成コードの名前と、元の ZIL の名前・位置の対応表 (出力先の zilmap.json)
         self.zilmap = ZilMap(target)
+        # 語彙辞書 (出力先の zildict.json)
+        self.zildict = ZilDict(game=outdir.name)
+        self._sig_from_psoff: int | None = None
+        self._sig_from_version: int | None = None
         self.failed = 0
         # 変換済み (または変換中) のファイルとモジュール名。循環参照を防ぐ
         self._modules: dict[Path, str] = {}
@@ -143,6 +182,21 @@ class ProjectBuilder:
         self.global_names: set[str] = set(COMPILER_GLOBALS)
         # オブジェクトの FLAGS に書かれたフラグ名
         self.flag_names: set[str] = set()
+        # <BIT-SYNONYM FIRST ALIAS ...> のフラグの別名 (別名 -> 元のフラグ名)
+        self.bit_synonyms: dict[str, str] = {}
+        # <DEFINE-GLOBALS TABLE (NAME ...) ...> のフィールドの名前 (大文字。Bureaucracy)
+        self.define_globals: set[str] = set()
+        # <DEFSTRUCT> のアクセサ: 名前 (大文字) -> (読む命令, 書く命令, 位置) (Bureaucracy)
+        self.defstruct_accessors: dict[str, tuple[str, str, int]] = {}
+        # <SETG20 NAME ...> の名前 (大文字)。MDL だけのグローバル
+        self.compile_time_setgs: set[str] = set()
+        # 走査のときに評価したトップレベルのフォームの結果: ファイル -> {位置: 置き換えるノード}
+        self.compile_time_results: dict[Path, dict[int, list[ZNode]]] = {}
+        # 評価で作った宣言の原文 (同じ宣言を 2 度作らない。BUILD-FORM の CONSTANT)
+        self._compile_time_declarations: set[str] = set()
+        # ソースが参照する LIBRARY_DEFINITIONS の名前と、定義がなくて足す定義のノード
+        self.library_references: set[str] = set()
+        self.library_nodes: list[ZNode] = []
         # OBJECT・ROOM の名前 (呼び出しの先頭なら組み込み命令とみなす)
         self.object_names: set[str] = set()
         # コンパイル時に決まる値 (例: <SETG ZORK-NUMBER 1>)
@@ -162,6 +216,14 @@ class ProjectBuilder:
             ZilLuaGlobalFile() if target == "lua" else ZilGlobalFile()
         )
         self._scanned: set[Path] = set()
+        # <DIRECTIONS ...> で宣言された方向の名前 (出口でないプロパティの (X TO Y) を見分ける)
+        self.direction_names: set[str] = set()
+        # OBJECT・ROOM の定義の順 (番号で物体を数えるループのための物体の表。project.py)
+        self.object_order: list[str] = []
+        # <GLOBAL NAME ...> で宣言された名前 (大文字。ローカルでない名前への SET をグローバルの代入にする)
+        self.global_variables: set[str] = set()
+        # 文字列の中で改行を表す文字 (<SETG CRLF-CHARACTER ...>)。走査と変換で別々に持つ
+        self.crlf_char: list[str] = ["|"]
         self.entry_routine: str = ENTRY_ROUTINE
 
     def scan(self, path: Path) -> None:
@@ -180,12 +242,31 @@ class ProjectBuilder:
         self._scanned.add(key)
         compiler = ZilCompiler(str(path))
         try:
-            ast = compiler.read_zil_file()
+            ast = compiler.read_zil_file(crlf=self.crlf_char)
         except (SyntaxError, OSError):
             return
+        ast = answer_load_prompts(ast)
+        strip_adecls(ast)
+        self.library_references |= referenced_globals(ast, LIBRARY_DEFINITIONS)
+        ast, fields = expand_define_globals(ast)
+        self.define_globals |= fields
+        rewrite_define_globals_access(ast, self.define_globals)
+        ast, accessors, structs = expand_defstructs(ast)
+        self.defstruct_accessors |= accessors
+        self.macros.evaluator.structs |= structs
+        rewrite_defstruct_access(ast, self.defstruct_accessors)
         self.global_names |= collect_global_names(ast)
         self.flag_names |= collect_flag_names(ast)
+        synonyms = collect_bit_synonyms(ast)
+        if synonyms:
+            self.bit_synonyms |= synonyms
+            self.flag_names |= set(synonyms) | set(synonyms.values())
         self.object_names |= collect_object_names(ast)
+        self.direction_names |= collect_direction_names(ast)
+        self.global_variables |= collect_global_variables(ast)
+        self.object_order += [n for n in collect_object_order(ast) if n not in self.object_order]
+        if uses_object_numbers(ast):
+            self.global_names.add(to_identifier(OBJECT_TABLE_NAME))
         self.static_values |= collect_static_values(ast)
         for name, value in collect_flag_defaults(ast).items():
             self.flag_defaults.setdefault(name, value)
@@ -193,7 +274,29 @@ class ProjectBuilder:
         zstart = collect_zstart(ast)
         if zstart is not None:
             self.entry_routine = zstart
+        sig_psoff, sig_ver = collect_significant_chars(ast)
+        if sig_psoff is not None:
+            self._sig_from_psoff = sig_psoff
+        if sig_ver is not None:
+            self._sig_from_version = sig_ver
         self.macros.scan(ast, path, compiler.source)
+        # MDL がファイルを読み込むときに実行するフォーム (DEFINE20 の関数の呼び出し、宣言を作る
+        # マクロなど) を、読み込みと同じ順に評価する。結果は変換のときに使う (Bureaucracy)
+        self.macros.compile_time_defines |= {m.group(1).upper() for m in DEFINE20_RE.finditer(compiler.source)}
+        self.compile_time_setgs |= {m.group(1).upper() for m in SETG20_RE.finditer(compiler.source)}
+        self.macros.evaluator.source_dir = path.parent
+        results = evaluate_compile_time_forms(
+            ast,
+            self.macros.evaluator,
+            self.macros.compile_time_defines,
+            self.compile_time_setgs,
+            self.macros.macros,
+            self._compile_time_declarations,
+        )
+        if results:
+            self.compile_time_results[key] = results
+            created = [node for nodes in results.values() for node in nodes]
+            self.global_names |= collect_global_names(created)
         self.tell_indicators |= collect_tell_indicators(ast)
         for node in ast:
             if form_name(node) != "INSERT-FILE" or not hasattr(node, "items"):
@@ -203,6 +306,11 @@ class ProjectBuilder:
                 found = find_zil_file(args[0].text, path.parent)
                 if found is not None:
                     self.scan(found)
+
+    def _is_scanned(self, name: str, folder: Path) -> bool:
+        """ファイル名 name (INSERT-FILE・INCLUDE の書き方) のファイルが、走査済み (プログラムの一部) か。"""
+        found = find_zil_file(name, folder)
+        return found is not None and found.resolve() in self._scanned
 
     def build(self, path: Path, is_main: bool = False) -> str | None:
         """ZIL ファイルを変換して outdir に書き出す。
@@ -225,11 +333,38 @@ class ProjectBuilder:
 
         compiler = ZilCompiler(str(path))
         try:
-            ast = compiler.read_zil_file()
+            ast = compiler.read_zil_file(crlf=self.crlf_char)
         except (SyntaxError, OSError) as e:
             print(f"Error reading {path}: {e}", file=sys.stderr)
             self.failed += 1
             return None
+        # MDL でロードするときの対話 ("Debugging? (Y or N)") は、「N」と答えたものとして読む
+        ast = answer_load_prompts(ast)
+        # MDL の型の宣言 (`<ZRANDOM 3>:FIX`・`PTR:<OR FIX FALSE>`) は取り除く
+        strip_adecls(ast)
+        # 方向でないプロパティの (KEY TO CLEAR-KEY) は出口ではなく、値は TO の後の物体 (Starcross)
+        rewrite_non_exit_to(ast, self.direction_names)
+        # 物体を 1 から LAST-OBJECT まで番号で数えるループ (MOBY-FIND) を、物体の表で動かす
+        rewrite_object_number_loops(ast, self.object_order)
+        # ローカル変数でない名前への SET は、ZILCH と同じくグローバルへの代入にする
+        rewrite_global_sets(ast, self.global_variables)
+        # <DEFINE-GLOBALS> のフィールドは GLOBAL にし、アクセサの呼び出しを読み書きに置き換える
+        ast, _fields = expand_define_globals(ast)
+        rewrite_define_globals_access(ast, self.define_globals)
+        # <DEFSTRUCT> のアクセサの呼び出しは、表の読み書きの命令にする
+        ast, _accessors, _structs = expand_defstructs(ast)
+        rewrite_defstruct_access(ast, self.defstruct_accessors)
+        # 走査のときに評価したトップレベルのフォーム (evaluate_compile_time_forms) を、その結果にする
+        ast = apply_compile_time_results(ast, self.compile_time_results.get(key, {}))
+        if is_main and self.library_nodes:
+            # ソースに定義のないライブラリの名前 (LIBRARY_DEFINITIONS) の定義を、先頭に足す
+            ast = [*self.library_nodes, *ast]
+        # 読み込み済みのファイルの <INCLUDE "NAME"> (MDL のパッケージの読み込み) は取り除く
+        ast = drop_loaded_includes(ast, lambda name: self._is_scanned(name, path.parent))
+        ast = drop_oblist_forms(ast)
+        if self.bit_synonyms:
+            # <BIT-SYNONYM FIRST ALIAS> の ALIAS は FIRST と同じフラグ。変換の前に名前をそろえる
+            rename_bit_synonyms(ast, resolve_bit_synonyms(self.bit_synonyms))
         if self.print_ast:
             compiler.print_ast(ast)
 
@@ -276,6 +411,7 @@ class ProjectBuilder:
         transcoder.zil_source = self.zil_source
         transcoder.source_file = path.name
         transcoder.zilmap = self.zilmap
+        transcoder.zildict = self.zildict
         transcoder.replaced_definitions = self.replaced_definitions
         transcoder.tell_expansion_tokens = self.tell_expansion_tokens
         try:
@@ -326,10 +462,22 @@ def do_program(
     builder.zil_comments = zil_comments
     builder.annotate = annotate
     builder.zil_source = zil_source
+    if source_files:
+        builder.zildict.game = Path(source_files[0]).stem.lower()
     for path in source_files:
         builder.scan(Path(path))
+    for name in sorted(builder.library_references):
+        if to_identifier(name) not in builder.global_names:
+            print(f"Note: {name} is not defined in the source; using {LIBRARY_DEFINITIONS[name]}", file=sys.stderr)
+            builder.library_nodes += parse_source(LIBRARY_DEFINITIONS[name])
+    builder.global_names |= collect_global_names(builder.library_nodes)
     for name, value in builder.flag_defaults.items():
         builder.static_values.setdefault(name, value)
+    builder.zildict.significant_chars = (
+        builder._sig_from_psoff
+        if builder._sig_from_psoff is not None
+        else builder._sig_from_version
+    )
     builder.macros.functions_enabled = macro_functions
     # static_values は、マクロの中の <GASSIGNED? X> を StaticEvaluator と同じ規則で決めるのにも使う
     builder.macros.finalize(builder.global_names, builder.static_values)
@@ -340,15 +488,19 @@ def do_program(
     builder.tell_expansion_tokens = tell_expansion_tokens(
         builder.macros.evaluator, builder.tell_indicators, RUNTIME_TELL_TOKENS
     )
+    builder.crlf_char = ["|"]  # 変換は走査と同じく、既定の `|` から読み始める
     for path in source_files:
         builder.build(Path(path), is_main=True)
-    ext = ".lua" if target == "lua" else ".py"
+    ext =".lua" if target == "lua" else ".py"
     global_path = out_path / f"{GLOBAL_MODULE}{ext}"
     global_path.write_text(builder.global_file.render(), encoding="utf-8")
     print(f"Written to {global_path}")
     map_path = out_path / ZILMAP_FILE
     map_path.write_text(builder.zilmap.render(), encoding="utf-8", newline="\n")
     print(f"Written to {map_path}")
+    dict_path = out_path / ZILDICT_FILE
+    dict_path.write_text(builder.zildict.render(), encoding="utf-8", newline="\n")
+    print(f"Written to {dict_path}")
     if name_report_path is not None:
         runtime_names = (
             runtime_names_lua if target == "lua" else runtime_names_python

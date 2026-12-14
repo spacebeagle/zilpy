@@ -34,6 +34,7 @@ from zilpy.front.nodes import (
     ZNode,
     ZString,
     ZSymbol,
+    char_literal,
     contains_bare_again,
     form_name,
     is_comment,
@@ -59,6 +60,9 @@ _LOCAL_DECL_RE = re.compile(r"^\s*(?:local|for)\s+(?!function\b)([A-Za-z_][\w]*(
 # 関数のローカル変数のうち、一時変数に名前を付けてよい数。Lua の上限は 200 個 (LUAI_MAXVARS) だが、
 # 式の計算に使うレジスター (上限 250 前後) の余裕を残すため、少なめにする
 LUA_LOCAL_BUDGET = 150
+# 1 回の関数呼び出しで直接渡す引数の上限 (Lua の 1 つの関数のレジスターは 255 個まで)。
+# これを超える表の初期値は、表の構築子を通して渡す
+LUA_MAX_CALL_ARGS = 200
 
 
 def local_name(name: str) -> str:
@@ -127,6 +131,7 @@ LUA_FN_ARITH: dict[str, str] = {
     "ANDB": "BAND",
     "BOR": "BOR",
     "ORB": "BOR",
+    "XORB": "BXOR",
 }
 
 LUA_ZERO_TESTS: dict[str, str] = {"0?": "0", "ZERO?": "0", "1?": "1"}
@@ -212,6 +217,7 @@ class ZilToLuaTranscoder(TranscoderBase):
         self.global_file: ZilLuaGlobalFile | None = global_file
         self._seen_globals: set[str] = set()
         self._brk_depth = 0
+        self._routine_bound: set[str] = set()  # 変換中のルーチンの引数・AUX の名前 (_symbol が使う)
 
     # ------------------------------------------------------------------
     # TranscoderBase のフック
@@ -318,18 +324,25 @@ class ZilToLuaTranscoder(TranscoderBase):
         if skipped is not None:
             return skipped
         rest = items[2:]
+        activation = None
         if isinstance(rest[0], ZSymbol) and len(rest) > 1:
+            # 活性化名 (activation)。<RETURN 値 .活性化名> はルーチンから戻る (_stmt_return)
+            activation = rest[0].text.upper()
             rest = rest[1:]
         args_node, body = rest[0], rest[1:]
-        body, silenced = self._silenced_body(items[1].text, body)
-        block_body = body if silenced else self._body_with_comments(node, args_node, body)
+        block_body = self._body_with_comments(node, args_node, body)
 
-        saved = (self._in_function, self._loops, self._temp_count, self._brk_depth)
+        saved = (
+            self._in_function, self._loops, self._temp_count, self._brk_depth, self._routine_activation,
+            self._routine_bound,
+        )
         self._in_function, self._loops = True, []
+        self._routine_activation = activation
         self._temp_count = 0
         self._brk_depth = 0
         try:
             params, prologue, bound = self._routine_params(args_node)
+            self._routine_bound = bound
             self._record_definition(node)  # トップレベルの PROG などの中のルーチンも載せる
             self._record_locals(items[1].text, args_node, body)
             if any(contains_bare_again(item) for item in body):
@@ -344,13 +357,16 @@ class ZilToLuaTranscoder(TranscoderBase):
             else:
                 body_lines = self._block(block_body, RETURN_MODE)
         finally:
-            self._in_function, self._loops, self._temp_count, self._brk_depth = saved
+            (
+                self._in_function, self._loops, self._temp_count, self._brk_depth, self._routine_activation,
+                self._routine_bound,
+            ) = saved
 
         undeclared = self._undeclared_locals(body, bound, body_lines)
         temps, code = self._bind_temps(prologue + undeclared + body_lines, params)
         full_prologue: list[str] = temps + code
         name = to_identifier(items[1].text)
-        return silenced + [
+        return [
             f"{GLOBALS_NAME}.actions:register({_lua_str(name)}, function({', '.join(params)})",
             self._indent(full_prologue),
             f"end, {_lua_str(items[1].text)})",
@@ -509,6 +525,8 @@ class ZilToLuaTranscoder(TranscoderBase):
                     and isinstance(parts[1], ZSymbol)
                 ):
                     key = _lua_str("LOC")
+                if isinstance(head, ZSymbol):
+                    self._record_object_property_words(head.text.upper(), parts[1:])
                 if isinstance(head, ZSymbol) and head.text.upper() in ATOM_PROPERTIES:
                     values = [self._datum(part) for part in parts[1:]]
                 elif (
@@ -819,14 +837,25 @@ class ZilToLuaTranscoder(TranscoderBase):
         if text == "<>":
             return "false"
         if len(text) == 2 and text.startswith("\\"):
-            return _lua_str(text[1])
+            # 文字リテラル !\X は文字コード (python.py の _symbol と同じ)
+            return str(ord(text[1]))
         if text.startswith("."):
             return _lua_ident(local_name(text))
         symbolic = self._symbolic_constant(text[1:] if text.startswith(",") else text)
         if symbolic is not None:
             return symbolic
+        if text.upper() in (",FALSE", ",TRUE") and to_identifier(text[1:]) not in self.global_names:
+            # 定義のない ,FALSE・,TRUE は偽・真 (python.py の _symbol と同じ)
+            return "false" if text.upper() == ",FALSE" else "true"
         if len(text) > 1 and text[0] == ",":
-            return f"{GLOBALS_NAME}.{to_identifier(text[1:])}"
+            ident = to_identifier(text[1:])
+            local = _lua_ident(to_identifier(local_name(text[1:])))
+            if ident not in self.global_names and local in self._routine_bound:
+                # グローバル宣言のない `,X` で X がルーチンの引数なら、その引数を指す
+                # (python.py の _symbol と同じ。Cutthroats の MOVE-SHARED-OBJECTS は
+                # 引数 PLACE を <MOVE ,GLOBAL-SURFACE ,PLACE> と書く)
+                return local
+            return f"{GLOBALS_NAME}.{ident}"
         ident = to_identifier(text)
         if ident in self.global_names or ident in COMPILER_ATOMS:
             return f"{GLOBALS_NAME}.{ident}"
@@ -836,7 +865,10 @@ class ZilToLuaTranscoder(TranscoderBase):
         if name.startswith(PROPERTY_PREFIX):
             return _lua_str(name[len(PROPERTY_PREFIX):])
         if name.startswith(WORD_PREFIX):
-            return f"{GLOBALS_NAME}.{WORD_FUNCTION}({_lua_str(name[len(WORD_PREFIX):].lower())})"
+            # W?THERE\'S のエスケープ (\') を外す。辞書の単語は "there's" で登録されている
+            word_text = ESCAPE_RE.sub(r"\1", name[len(WORD_PREFIX):])
+            self._record_word_literal(word_text)
+            return f"{GLOBALS_NAME}.{WORD_FUNCTION}({_lua_str(word_text.lower())})"
         if name.startswith(PART_PREFIXES):
             return f"{GLOBALS_NAME}.{to_identifier(name)}"
         if name.startswith(SYMBOLIC_PREFIXES):
@@ -844,6 +876,16 @@ class ZilToLuaTranscoder(TranscoderBase):
         if name in self.flag_names:
             return _lua_str(name)
         return None
+
+    def _rt(self, fn: str) -> str:
+        """変換器が自分で出すランタイムの関数の参照 (ZG.ADD など)。
+
+        ゲームの宣言がその名前を隠すとき (Seastalker の物体 SUB、Ballyhoo の物体 TABLE) は、
+        ZG の値はゲームのものになるので、ランタイムの関数の控え ZG._rt から呼ぶ。
+        """
+        if self._names.shadows_runtime(fn):
+            return f"{GLOBALS_NAME}._rt.{fn}"
+        return f"{GLOBALS_NAME}.{fn}"
 
     def _form_expr(self, node: ZList) -> str:
         if not node.items:
@@ -864,9 +906,17 @@ class ZilToLuaTranscoder(TranscoderBase):
         head = to_identifier(name)
         # 宣言のフォーム (VERB? など)。作品の定義で組み込みを上書きした関数なら、ふつうの呼び出し
         if name in DECLARATION_FORMS and self._names.call(head) != GAME:
+            self._record_declaration_words(name, args)
             return f"{GLOBALS_NAME}.{head}({', '.join(self._datum(arg) for arg in args)})"
         if name in TABLE_FORMS:
-            return f"{GLOBALS_NAME}.{head}({', '.join(self._table_args(name, args))})"
+            table_args = self._table_args(name, args)
+            if len(table_args) > LUA_MAX_CALL_ARGS:
+                # 関数の引数はレジスターに積むので、多すぎると Lua がコンパイルできない
+                # (Hollywood Hijinx の HM-TABLE は 900 要素)。表の構築子には上限がないので、
+                # いったん表にして展開する。nil を含んでも数を変えないよう、長さを明示する
+                items = ", ".join(table_args)
+                return f"{self._rt(head)}((table.unpack or unpack)({{{items}}}, 1, {len(table_args)}))"
+            return f"{self._rt(head)}({', '.join(table_args)})"
         if name in INC_TESTS and len(args) == 2:
             step, op = INC_TESTS[name]
             fn = "ADD" if step == "+" else "SUB"
@@ -876,8 +926,8 @@ class ZilToLuaTranscoder(TranscoderBase):
             if isinstance(first, ZSymbol) and first.text.startswith(","):
                 gname = self._param_name(first, local=False)
                 ref = f"{GLOBALS_NAME}.{gname}"
-                return f"({GLOBALS_NAME}._set({_lua_str(gname)}, {GLOBALS_NAME}.{fn}({ref}, 1)) {op} {limit})"
-            return f"(function() {var} = {GLOBALS_NAME}.{fn}({var}, 1); return {var} {op} {limit} end)()"
+                return f"({GLOBALS_NAME}._set({_lua_str(gname)}, {self._rt(fn)}({ref}, 1)) {op} {limit})"
+            return f"(function() {var} = {self._rt(fn)}({var}, 1); return {var} {op} {limit} end)()"
 
         if name == "ASSIGNED?" and len(args) == 1 and isinstance(args[0], ZSymbol):
             return f"({self._param_name(args[0])} ~= nil)"
@@ -902,46 +952,46 @@ class ZilToLuaTranscoder(TranscoderBase):
             op = LUA_COMPARE_OPS[name]
             if len(values) > 2:
                 if op == "==":
-                    return f"{GLOBALS_NAME}.EQUAL_p({', '.join(values)})"
+                    return f"{self._rt('EQUAL_p')}({', '.join(values)})"
                 if op == "~=":
-                    return f"(not {GLOBALS_NAME}.EQUAL_p({', '.join(values)}))"
+                    return f"(not {self._rt('EQUAL_p')}({', '.join(values)}))"
             if op in ("<", "<=", ">", ">="):
                 def _cmp_pair(a: str, b: str) -> str:
                     if op == "<":
-                        return f"{GLOBALS_NAME}.LT({a}, {b})"
+                        return f"{self._rt('LT')}({a}, {b})"
                     if op == "<=":
-                        return f"{GLOBALS_NAME}.LE({a}, {b})"
+                        return f"{self._rt('LE')}({a}, {b})"
                     if op == ">":
-                        return f"{GLOBALS_NAME}.LT({b}, {a})"
-                    return f"{GLOBALS_NAME}.LE({b}, {a})"
+                        return f"{self._rt('LT')}({b}, {a})"
+                    return f"{self._rt('LE')}({b}, {a})"
                 if len(values) == 2:
                     return _cmp_pair(values[0], values[1])
                 checks = [_cmp_pair(values[i], values[i + 1]) for i in range(len(values) - 1)]
                 return f"({' and '.join(checks)})"
             if len(values) == 2:
                 if op == "==":
-                    return f"{GLOBALS_NAME}.EQ({values[0]}, {values[1]})"
+                    return f"{self._rt('EQ')}({values[0]}, {values[1]})"
                 if op == "~=":
-                    return f"(not {GLOBALS_NAME}.EQ({values[0]}, {values[1]}))"
+                    return f"(not {self._rt('EQ')}({values[0]}, {values[1]}))"
                 return f"({values[0]} {op} {values[1]})"
             # 3 つ以上の比較
             checks = [f"({values[i]} {op} {values[i + 1]})" for i in range(len(values) - 1)]
             return f"({' and '.join(checks)})"
         if name in LUA_ZERO_TESTS and len(values) == 1:
             if LUA_ZERO_TESTS[name] == "0":
-                return f"{GLOBALS_NAME}.ZERO_p({values[0]})"
+                return f"{self._rt('ZERO_p')}({values[0]})"
             return f"({values[0]} == {LUA_ZERO_TESTS[name]})"
         if name in LUA_INFIX_ARITH:
             op = LUA_INFIX_ARITH[name]
             if not values:
                 return "0"
             if len(values) == 1:
-                return f"{GLOBALS_NAME}.NEG({values[0]})" if op == "-" else values[0]
+                return f"{self._rt('NEG')}({values[0]})" if op == "-" else values[0]
             if op in ("+", "-"):
                 fn = "ADD" if op == "+" else "SUB"
-                cur = f"{GLOBALS_NAME}.{fn}({values[0]}, {values[1]})"
+                cur = f"{self._rt(fn)}({values[0]}, {values[1]})"
                 for v in values[2:]:
-                    cur = f"{GLOBALS_NAME}.{fn}({cur}, {v})"
+                    cur = f"{self._rt(fn)}({cur}, {v})"
                 return cur
             return f"({f' {op} '.join(values)})"
         if name in LUA_FN_ARITH:
@@ -952,12 +1002,12 @@ class ZilToLuaTranscoder(TranscoderBase):
                 return values[0]
             acc = values[0]
             for v in values[1:]:
-                acc = f"{GLOBALS_NAME}.{fn}({acc}, {v})"
+                acc = f"{self._rt(fn)}({acc}, {v})"
             return acc
         if INTEGER_RE.fullmatch(name) and len(values) in (1, 2):
             if len(values) == 1:
-                return f"{GLOBALS_NAME}.GET({values[0]}, {int(name)})"
-            return f"{GLOBALS_NAME}.PUT({values[0]}, {int(name)}, {values[1]})"
+                return f"{self._rt('GET')}({values[0]}, {int(name)})"
+            return f"{self._rt('PUT')}({values[0]}, {int(name)}, {values[1]})"
         return self._call_expr(node)
 
     def _test_expr(self, node: ZNode) -> str:
@@ -1033,6 +1083,9 @@ class ZilToLuaTranscoder(TranscoderBase):
         より先に調べる (例: Suspended の D は NDESC)。Deadline の TELL マクロのように、
         コンマの付かない PRSO / PRSI を PRSO-PRINT / PRSI-PRINT の呼び出しにする。
         """
+        char = char_literal(node)
+        if char is not None:
+            return _lua_str(char)  # TELL の文字リテラルは、その文字を表示する (ZILCH の PRINTC)
         if isinstance(node, ZSymbol):
             text = node.text
             if not text.startswith((",", ".")):

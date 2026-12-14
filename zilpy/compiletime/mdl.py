@@ -27,10 +27,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from zilpy.compiletime.static_eval import gassigned
-from zilpy.constants import AUX_MARKERS, INTEGER_RE, OPTIONAL_MARKERS
-from zilpy.front.nodes import Span, ZExp, ZList, ZNode, ZString, ZSymbol, form_name, is_ignorable
+from zilpy.constants import AUX_MARKERS, INTEGER_RE, OPTIONAL_MARKERS, PART_OF_SPEECH_VALUES
+from zilpy.front.nodes import Span, ZExp, ZList, ZNode, ZString, ZSymbol, form_name, is_ignorable, to_identifier
 
 # 1 回の展開で評価する式の数の上限 (無限ループを止める)
 MAX_STEPS = 200_000
@@ -149,6 +150,69 @@ class Opaque:
     node: ZNode
 
 
+class _WordTail:
+    """表にワード (2 バイト) で書いた値の、2 バイト目。"""
+
+    def __repr__(self) -> str:
+        return "<word>"
+
+
+WORD_TAIL = _WordTail()
+
+
+@dataclass(eq=False)
+class CTable:
+    """コンパイル時に作る ZIL の表 (`<ITABLE n (BYTE)>`。Bureaucracy の BUILD-FORM・DIR-ENTRY)。
+
+    実行時の Table (zilrt/tables.py) と同じく、バイト位置ごとのセルで持つ。ワードで書いた値は
+    先頭のセルに置き、次のセルを WORD_TAIL にする。生成コードには `<TABLE ...>` のフォームとして
+    出力する (to_ast。ワードの値はそのまま、バイトの値は `#BYTE` を付ける)。
+
+    Attributes:
+        cells: バイト位置ごとの値。
+        pure: `(PURE)` の表か (ITABLE の `(BYTE PURE)`)。
+        type_name: CHTYPE で付けた型の名前 (DEFSTRUCT の名前。TYPE? で使う)。
+    """
+
+    cells: list[object]
+    pure: bool = False
+    type_name: str = "TABLE"
+
+    def read(self, pos: int) -> object:
+        if not 0 <= pos < len(self.cells):
+            raise MdlError(f"table index {pos} out of range")
+        value = self.cells[pos]
+        return 0 if value is WORD_TAIL else value
+
+    def write(self, pos: int, value: object, word: bool) -> None:
+        if not 0 <= pos < len(self.cells) - (1 if word else 0):
+            raise MdlError(f"table index {pos} out of range")
+        self.cells[pos] = value
+        if word:
+            self.cells[pos + 1] = WORD_TAIL
+
+
+@dataclass(eq=False)
+class MBuffer:
+    """書き換えられる文字列 (ISTRING) とベクタ (IVECTOR)。REST は同じ中身を共有する。"""
+
+    items: list[object]
+    offset: int = 0
+    is_string: bool = True
+
+    def values(self) -> list[object]:
+        tail = self.items[self.offset :]
+        return [Char(ch) for ch in tail] if self.is_string else list(tail)  # type: ignore[arg-type]
+
+
+@dataclass(eq=False)
+class Channel:
+    """`<OPEN "READ" ファイル名>` で開いたファイル (Bureaucracy の mumble.zil の LD-FILE)。"""
+
+    text: str
+    pos: int = 0
+
+
 @dataclass
 class Function:
     """DEFINE・DEFMAC・FUNCTION で作った関数。"""
@@ -199,7 +263,12 @@ def from_ast(node: ZNode) -> object:
         return MString(node.text)
     if isinstance(node, ZList):
         kind = "FORM" if node.kind == "angle" else "LIST"
-        return MList.of(kind, (from_ast(item) for item in node.items if not is_ignorable(item)), node.span)
+        # 式の後ろの型の宣言 (`<2 .FIELD>:STRING` の `:STRING`。ADECL) は読み飛ばす
+        return MList.of(
+            kind,
+            (from_ast(item) for item in node.items if not is_ignorable(item) and not _is_adecl(item)),
+            node.span,
+        )
     if isinstance(node, ZExp):
         if node.kind == "QUOTE" and node.item is not None:
             return Quote(from_ast(node.item))
@@ -209,6 +278,32 @@ def from_ast(node: ZNode) -> object:
                 return Char(item.text[1])  # !\M は文字
             return Segment(from_ast(item))
     return Opaque(node)
+
+
+def _is_adecl(node: ZNode) -> bool:
+    return isinstance(node, ZSymbol) and len(node.text) > 1 and node.text[0] == ":"
+
+
+def _table_ast(table: CTable, span: Span) -> ZNode:
+    """コンパイル時の表を `<TABLE [(PURE)] ワードの値 #BYTE バイトの値 ...>` のフォームにする。"""
+    items: list[ZNode] = [ZSymbol("TABLE", span)]
+    if table.pure:
+        items.append(ZList("paren", [ZSymbol("PURE", span)], span))
+    cells = table.cells
+    index = 0
+    while index < len(cells):
+        cell = cells[index]
+        if index + 1 < len(cells) and cells[index + 1] is WORD_TAIL:
+            items.append(to_ast(cell, span))
+            index += 2
+            continue
+        if cell is WORD_TAIL:
+            cell = 0
+        elif isinstance(cell, Char):
+            cell = ord(cell.ch)
+        items.append(ZExp("#BYTE", to_ast(cell, span), span))
+        index += 1
+    return ZList("angle", items, span)
 
 
 def to_ast(value: object, span: Span) -> ZNode:
@@ -250,6 +345,10 @@ def to_ast(value: object, span: Span) -> ZNode:
         return ZExp("LOAD", to_ast(value.value, span), span)
     if isinstance(value, Opaque):
         return value.node
+    if isinstance(value, CTable):
+        return _table_ast(value, span)
+    if isinstance(value, MBuffer) and value.is_string:
+        return ZString("".join(str(ch) for ch in value.items[value.offset :]), span)
     raise MdlError(f"cannot turn {type(value).__name__} into ZIL code")
 
 
@@ -274,6 +373,11 @@ class _MapStop(Exception):
 
 
 _UNASSIGNED = object()  # "AUX" で初期値のない変数など (ASSIGNED? が偽)
+
+
+def _strip_decl(name: str) -> str:
+    """`STR:STRING` のような、型の宣言の付いた変数の名前から本体を取り出す。"""
+    return name.split(":", 1)[0] if ":" in name[1:] and "!-" not in name else name
 
 
 def _base_name(name: str) -> str:
@@ -301,7 +405,23 @@ class MdlEvaluator:
     # 定義される名前 (識別子)。ProjectBuilder が全ファイルを走査したあとで設定する
     static_values: dict[str, int] = field(default_factory=dict)
     defined_names: set[str] | None = None
+    # コンパイル時の関数が <SETG> したグローバル (名前は大文字)。SETG20 (MDL だけのグローバル) と、
+    # Bureaucracy の BUILD-FORM の CURRENT-FORM-NAME・FIELDS など
+    compile_globals: dict[str, object] = field(default_factory=dict)
+    # トップレベルの <CONSTANT 名前 値> (MSETG) の値の式 (名前は大文字)。数が要る場所
+    # (<+ ,FIELD-DATA-OFFSET 3> など) と `,.X` で、値を評価して使う
+    constant_forms: dict[str, ZNode] = field(default_factory=dict)
+    # DEFSTRUCT の構造体: 名前 (大文字) -> [(フィールド (大文字), 書く命令, 位置, 既定値の式)]。
+    # コンストラクタ <MAKE-名前 '名前 表 'フィールド 値 ...> に使う
+    structs: dict[str, list[tuple[str, str, int, ZNode | None]]] = field(default_factory=dict)
+    # <OPEN "READ" ファイル名> でファイルを探すフォルダ (作品のフォルダ)
+    source_dir: Path | None = None
+    # run の間に <EVAL <FORM GLOBAL 名前 値>> などで作った宣言 (take_declarations で取り出す)
+    declarations: list[ZNode] = field(default_factory=list)
     _use_globals: bool = False
+    _collecting: bool = False
+    _span: Span = field(default_factory=lambda: Span(0, 0, 0, 0))
+    _constant_values: dict[str, object] = field(default_factory=dict)
     _frames: list[dict[str, object]] = field(default_factory=list)
     _steps: int = 0
 
@@ -374,13 +494,85 @@ class MdlEvaluator:
             self._use_globals = False
         return to_ast(value, span)
 
+    def run(self, node: ZNode) -> object:
+        """トップレベルのフォームを、MDL がファイルを読み込むときと同じく評価した値を返す。
+
+        コンパイル時の関数の呼び出し (`<LD-FILE ...>`)、副作用のあるマクロの呼び出し
+        (`<BUILD-FORM ...>`)、コンパイル時の関数を呼ぶ CONSTANT の値 (`<DIR-ENTRY ...>`) に使う。
+        評価の途中で作った宣言は take_declarations で取り出す。
+
+        Raises:
+            MdlError: 評価できなかった。
+        """
+        self._frames = [{}]
+        self._steps = 0
+        self._use_globals = True
+        self._collecting = True
+        self._span = node.span
+        self.declarations = []
+        try:
+            return self.eval(from_ast(node))
+        except (_Return, _MapRet, _MapStop) as e:
+            raise MdlError(f"{type(e).__name__[1:]} outside of its form") from None
+        except RecursionError:
+            raise MdlError("recursion too deep") from None
+        finally:
+            self._use_globals = False
+            self._collecting = False
+            self._frames = []
+
+    def take_declarations(self) -> list[ZNode]:
+        """run の間に作った宣言 (`<GLOBAL ...>`・`<CONSTANT ...>`) を取り出す。"""
+        declarations, self.declarations = self.declarations, []
+        return declarations
+
+    def known_global(self, name: str) -> object | None:
+        """`,NAME` の値がコンパイル時に分かれば、その値 (分からなければ None)。
+
+        コンパイル時の関数が SETG した値、CONSTANT (MSETG) の値の式を評価した値、
+        トップレベルの SETG の整数の値の順に探す。
+        """
+        key = name.upper()
+        if key in self.compile_globals:
+            return self.compile_globals[key]
+        if key in self.constant_forms:
+            if key not in self._constant_values:
+                self._constant_values[key] = None  # 自分を参照する定義で止まらないように
+                saved = self._frames
+                self._frames = [{}]
+                try:
+                    value = self.eval(from_ast(self.constant_forms[key]))
+                except MdlError:
+                    value = None
+                finally:
+                    self._frames = saved
+                self._constant_values[key] = value if isinstance(value, (int, MString, Char)) else None
+            if self._constant_values[key] is not None:
+                return self._constant_values[key]
+        ident = to_identifier(name)
+        if ident in self.static_values:
+            return self.static_values[ident]
+        if key in PART_OF_SPEECH_VALUES:
+            return PART_OF_SPEECH_VALUES[key]  # ,P1?VERB など (Bureaucracy の WT? の <G? .B1 4>)
+        return None
+
+    def number(self, value: object) -> int:
+        """数を返す。値の分かる `,X` (MSETG の定数など) はその値にする。"""
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+        if isinstance(value, GVal):
+            known = self.known_global(value.name)
+            if isinstance(known, int):
+                return known
+        raise MdlError(f"arithmetic on a non-number: {value!r}")
+
     # -------------------------------------------------- 評価
 
     def eval(self, value: object) -> object:
         self._steps += 1
         if self._steps > MAX_STEPS:
             raise MdlError("too many steps (infinite loop?)")
-        if isinstance(value, (int, MString, Char, Atom, Function, Builtin, Opaque)) or value is FALSE:
+        if isinstance(value, (int, MString, Char, Atom, Function, Builtin, Opaque, CTable, MBuffer, Channel)) or value is FALSE:
             return value
         if isinstance(value, LVal):
             return self._lval(value.name)
@@ -430,13 +622,66 @@ class MdlEvaluator:
                 if builtin.special:
                     return builtin.fn(args)
                 return builtin.fn(*self._eval_items(args))
+            if name.startswith("MAKE-") and name[5:] in self.structs:
+                return self._construct(name[5:], self._eval_items(args))
             fn = self.functions.get(name)
             if fn is not None:
+                if any(isinstance(arg, Segment) for arg in args):
+                    # <REALLY-BUILD-FORM !.FIELDS>: `!` の要素は評価済みの値として渡す
+                    return self._apply(fn, self._eval_items(args), evaluated=True)
                 return self._apply(fn, args, evaluated=False)
             raise MdlError(f"{head.name} is not supported at compile time")
         if isinstance(head, (Function, Builtin)):
             return self._call_value(head, self._eval_items(args))
         raise MdlError(f"cannot apply {head!r}")
+
+    def _construct(self, struct: str, values: list[object]) -> object:
+        """DEFSTRUCT のコンストラクタ `<MAKE-名前 '名前 表 'フィールド 値 ...>`。
+
+        既にある表 (2 番目の引数) のフィールドに値を書く。書かなかったフィールドに既定値
+        ('NONE でないもの) があれば、それを書く。
+        """
+        if len(values) < 2 or not (isinstance(values[0], Atom) and values[0].name.upper() == struct):
+            raise MdlError(f"MAKE-{struct} without an existing object is not supported")
+        table = values[1]
+        if not isinstance(table, CTable):
+            raise MdlError(f"MAKE-{struct} of {table!r}")
+        pairs = values[2:]
+        if len(pairs) % 2:
+            raise MdlError(f"MAKE-{struct}: odd number of field arguments")
+        given: dict[str, object] = {}
+        for key, value in zip(pairs[::2], pairs[1::2]):
+            if not isinstance(key, Atom):
+                raise MdlError(f"MAKE-{struct}: field name {key!r}")
+            given[key.name.upper()] = value
+        fields = self.structs[struct]
+        unknown = set(given) - {name for name, *_ in fields}
+        if unknown:
+            raise MdlError(f"MAKE-{struct}: unknown fields {sorted(unknown)}")
+        for name, putter, offset, default in fields:
+            if name in given:
+                value = given[name]
+            elif default is not None:
+                value = self.eval(from_ast(default))
+            else:
+                continue
+            if putter.upper() == "PUT":
+                table.write(offset * 2, value, word=True)
+            elif putter.upper() == "PUTB":
+                table.write(offset, self._byte(value), word=False)
+            else:
+                raise MdlError(f"MAKE-{struct}: field {name} is written with {putter}")
+        return table
+
+    def _byte(self, value: object) -> object:
+        """表のバイトに書く値。値の分かる `,X` は数にする。"""
+        if isinstance(value, GVal):
+            known = self.known_global(value.name)
+            if isinstance(known, int):
+                return known
+        if isinstance(value, Char):
+            return ord(value.ch)
+        return value
 
     def _call_value(self, fn: object, values: list[object]) -> object:
         if isinstance(fn, Builtin):
@@ -515,9 +760,18 @@ class MdlEvaluator:
         return value
 
     def _gval(self, name: str) -> object:
+        if len(name) > 1 and name[0] == ".":
+            # `,.BIT`: ローカル変数 BIT の値の名前のグローバル (Bureaucracy の DIR-ENTRY)
+            target = self._lval(name[1:])
+            if not isinstance(target, Atom):
+                raise MdlError(f",{name}: .{name[1:]} is not an atom")
+            known = self.known_global(target.name)
+            return GVal(target.name) if known is None else known
         builtin = self._builtins.get(name.upper())
         if builtin is not None:
             return builtin
+        if name.upper() in self.compile_globals:
+            return self.compile_globals[name.upper()]
         if self._use_globals and name in self.globals:
             return self.globals[name]
         fn = self.functions.get(name.upper())
@@ -591,7 +845,7 @@ class MdlEvaluator:
             if args and isinstance(args[0], MList) and args[0].kind == "LIST":
                 for binding in args[0].items():
                     if isinstance(binding, Atom):
-                        frame[binding.name] = _UNASSIGNED
+                        frame[_strip_decl(binding.name)] = _UNASSIGNED
                     elif isinstance(binding, MList) and binding.kind == "LIST":
                         parts = list(binding.items())
                         if not parts or not isinstance(parts[0], Atom):
@@ -602,7 +856,7 @@ class MdlEvaluator:
                             value = self.eval(parts[1]) if len(parts) > 1 else _UNASSIGNED
                         finally:
                             self._frames.pop()
-                        frame[parts[0].name] = value
+                        frame[_strip_decl(parts[0].name)] = value
                     elif isinstance(binding, MString):
                         continue
                     else:
@@ -694,6 +948,8 @@ class MdlEvaluator:
         def _gassigned(atom: object) -> object:
             if not isinstance(atom, Atom):
                 raise MdlError("GASSIGNED? of a non-atom")
+            if atom.name.upper() in self.compile_globals or atom.name.upper() in self.constant_forms:
+                return Atom("T")
             # 例: Moonmist の <DEFMAC GET/B> の <AND <GASSIGNED? PLUS-MODE> ,PLUS-MODE> は、
             # V3 の作品では PLUS-MODE がどこにも定義されないので偽になり、GETB の側に展開される
             result = gassigned(atom.name, self.static_values, self.defined_names)
@@ -708,6 +964,169 @@ class MdlEvaluator:
         @sub("LIST")
         def _list(*values: object) -> object:
             return MList.of("LIST", values)
+
+        @sub("PLTABLE")
+        def _pltable(*values: object) -> object:
+            # 評価した要素を並べた <PLTABLE ...> のフォームを返す。表そのものは生成コードが作る
+            # (例: Seastalker の LT5 の <MAPF ,PLTABLE <FUNCTION ...> ...>)
+            return MList.of("FORM", [Atom("PLTABLE"), *values])
+
+        def table_form(name: str) -> Callable[..., object]:
+            def make(*values: object) -> object:
+                # PLTABLE と同じく、評価した要素を並べた <TABLE ...> のフォームを返す
+                # (例: Bureaucracy の FINISH-FORM-BUILD の <TABLE (PURE LENGTH) !<REST ,FIELDS>>、
+                # mumble.zil の TABLEIZE の <MAPF ,TABLE ...>)
+                return MList.of("FORM", [Atom(name), *values])
+
+            return make
+
+        for table_name in ("TABLE", "PTABLE", "LTABLE"):
+            b[table_name] = Builtin(table_name, table_form(table_name))
+
+        @sub("ITABLE")
+        def _itable(count: object, *rest: object) -> object:
+            # <ITABLE n (BYTE)> / <ITABLE n (BYTE PURE)> [初期値]。コンパイル時に中身を書き込む表
+            n = self.number(count)
+            flags: set[str] = set()
+            values = list(rest)
+            if values and isinstance(values[0], MList) and values[0].kind == "LIST":
+                flags = {item.name.upper() for item in values.pop(0).items() if isinstance(item, Atom)}
+            if len(values) > 1 or flags - {"BYTE", "WORD", "PURE"}:
+                raise MdlError(f"ITABLE {flags} {values!r} is not supported")
+            init = values[0] if values else 0
+            unit: list[object] = [init] if "BYTE" in flags else [init, WORD_TAIL]
+            return CTable(unit * n, pure="PURE" in flags)
+
+        def table_arg(value: object) -> CTable:
+            if not isinstance(value, CTable):
+                raise MdlError(f"{value!r} is not a compile-time table")
+            return value
+
+        @sub("GET")
+        def _get(table: object, index: object) -> object:
+            return table_arg(table).read(self.number(index) * 2)
+
+        @sub("GETB")
+        def _getb(table: object, index: object) -> object:
+            return table_arg(table).read(self.number(index))
+
+        @sub("PUT")
+        def _put(table: object, index: object, value: object) -> object:
+            table_arg(table).write(self.number(index) * 2, value, word=True)
+            return value
+
+        @sub("PUTB")
+        def _putb(table: object, index: object, value: object) -> object:
+            table_arg(table).write(self.number(index), self._byte(value), word=False)
+            return value
+
+        @sub("BYTE", "STACK")
+        def _identity(value: object) -> object:
+            # <BYTE x> (表に 1 バイトで書く値) と <STACK x> (スタックに置く) は値そのもの
+            return value
+
+        @sub("SETG")
+        def _setg(atom: object, value: object) -> object:
+            if not isinstance(atom, Atom):
+                raise MdlError("SETG of a non-atom")
+            self.compile_globals[atom.name.upper()] = value
+            return value
+
+        @sub("EVAL")
+        def _eval_(value: object) -> object:
+            if isinstance(value, MList) and value.kind == "FORM":
+                items = list(value.items())
+                if items and isinstance(items[0], Atom) and items[0].name.upper() in ("GLOBAL", "CONSTANT"):
+                    # <EVAL <FORM GLOBAL 名前 値>>: 宣言を作る (Bureaucracy の BUILD-FORM)
+                    if not self._collecting:
+                        raise MdlError(f"EVAL of a {items[0].name} declaration outside of a top-level form")
+                    if len(items) != 3 or not isinstance(items[1], Atom):
+                        raise MdlError(f"bad {items[0].name} declaration")
+                    node = to_ast(value, self._span)
+                    self.declarations.append(node)
+                    if items[0].name.upper() == "CONSTANT" and isinstance(node, ZList):
+                        self.constant_forms[items[1].name.upper()] = node.items[2]
+                        self._constant_values.pop(items[1].name.upper(), None)
+                    return items[1]
+            return self.eval(value)
+
+        # -------- 書き換えられる文字列・ベクタと、ファイルの読み込み (mumble.zil の LD-FILE)
+
+        @sub("ISTRING")
+        def _istring(count: object, fill: object = None) -> object:
+            ch = fill.ch if isinstance(fill, Char) else "\0"
+            return MBuffer([ch] * self.number(count))
+
+        @sub("IVECTOR")
+        def _ivector(count: object, init: object = FALSE) -> object:
+            # 初期値がフォームなら、要素ごとに評価する (<IVECTOR 38 '<ISTRING 16 <ASCII 32>>>)
+            items = [
+                self.eval(init) if isinstance(init, MList) and init.kind == "FORM" else init
+                for _ in range(self.number(count))
+            ]
+            return MBuffer(items, is_string=False)
+
+        @sub("SUBSTRUC")
+        def _substruc(source: object, start: object = 0, count: object = None, dest: object = None) -> object:
+            items = _seq(source)[self.number(start) :]
+            if count is not None:
+                items = items[: self.number(count)]
+            if dest is None:
+                if isinstance(source, (MString, MBuffer)) and (not isinstance(source, MBuffer) or source.is_string):
+                    return MString("".join(item.ch for item in items))  # type: ignore[union-attr]
+                return MList.of("LIST", items)
+            if not isinstance(dest, MBuffer) or len(items) > len(dest.items) - dest.offset:
+                raise MdlError(f"SUBSTRUC into {dest!r}")
+            for index, item in enumerate(items):
+                dest.items[dest.offset + index] = item.ch if dest.is_string and isinstance(item, Char) else item
+            return dest
+
+        @sub("OPEN")
+        def _open(mode: object, name: object) -> object:
+            if not (isinstance(mode, MString) and mode.text.upper() == "READ" and isinstance(name, MString)):
+                raise MdlError(f"OPEN {mode!r} {name!r} is not supported")
+            # "SS:<BUREAUCRACY>TEXT.FILE" は、作品のフォルダの text.file
+            base = name.text.rsplit(">", 1)[-1].rsplit(":", 1)[-1].strip()
+            if self.source_dir is None or not base:
+                return FALSE
+            for path in self.source_dir.iterdir():
+                if path.is_file() and path.name.upper() == base.upper():
+                    return Channel(path.read_text(encoding="latin-1"))
+            return FALSE
+
+        def channel_arg(value: object) -> Channel:
+            if not isinstance(value, Channel):
+                raise MdlError(f"{value!r} is not a channel")
+            return value
+
+        @sub("FILE-LENGTH")
+        def _file_length(channel: object) -> object:
+            return len(channel_arg(channel).text)
+
+        @sub("CLOSE")
+        def _close(channel: object) -> object:
+            channel_arg(channel)
+            return Atom("T")
+
+        @sub("READSTRING")
+        def _readstring(buffer: object, channel: object, stop: object = FALSE) -> object:
+            # 区切りの文字 (stop の文字列のどれか) を読むまで、buffer に読み込む。区切りの文字も
+            # 読み込み、数に入れる。返す値は読んだ文字の数 (ファイルの終わりなら 0)
+            ch = channel_arg(channel)
+            if not (isinstance(buffer, MBuffer) and buffer.is_string):
+                raise MdlError("READSTRING into a non-string")
+            count = 0
+            limit = len(buffer.items) - buffer.offset
+            while count < limit and ch.pos < len(ch.text):
+                char = ch.text[ch.pos]
+                ch.pos += 1
+                buffer.items[buffer.offset + count] = char
+                count += 1
+                if isinstance(stop, MString) and char in stop.text:
+                    break
+                if isinstance(stop, int) and count >= stop:
+                    break
+            return count
 
         @sub("NTH")
         def _nth_(struct: object, n: object = 1) -> object:
@@ -728,6 +1147,10 @@ class MdlEvaluator:
                 return MList(struct.kind if struct.kind == "LIST" else "FORM", cell)
             if isinstance(struct, MString):
                 return MString(struct.text[n:])
+            if isinstance(struct, MBuffer):
+                if struct.offset + n > len(struct.items):
+                    raise MdlError("REST past the end")
+                return MBuffer(struct.items, struct.offset + n, struct.is_string)
             raise MdlError(f"REST of {struct!r}")
 
         @sub("EMPTY?")
@@ -761,6 +1184,15 @@ class MdlEvaluator:
                 return GVal(value.name) if t == "GVAL" else LVal(value.name)
             if t in ("FORM", "LIST") and isinstance(value, MList):
                 return MList(t, value.head, value.span)
+            if t == "FIX" and isinstance(value, int):
+                # 整数はもともと FIX (例: Seastalker の LT5 の <CHTYPE .VAL FIX>)
+                return value
+            if t == "FIX" and isinstance(value, Char):
+                return ord(value.ch)  # 文字の文字コード (mumble.zil の TRANS)
+            if isinstance(value, CTable):
+                # 表に DEFSTRUCT の型を付ける (<CHTYPE <ITABLE ...> FIELD>)。中身は同じ表
+                value.type_name = t
+                return value
             raise MdlError(f"CHTYPE {value!r} {t}")
 
         @sub("MAKE-GVAL")
@@ -836,9 +1268,9 @@ class MdlEvaluator:
             return FALSE if truthy(value) else Atom("T")
 
         def numbers(*values: object) -> list[int]:
-            if not all(isinstance(v, int) for v in values):
-                raise MdlError("arithmetic on a non-number")
-            return list(values)  # type: ignore[arg-type]
+            # 値の分かる `,X` (MSETG の定数) は、その値にする (例: Bureaucracy の
+            # <+ ,FIELD-DATA-OFFSET 3>)。分からなければ MdlError
+            return [self.number(v) for v in values]
 
         @sub("L?")
         def _lt(a: object, b: object) -> object:
@@ -850,6 +1282,24 @@ class MdlEvaluator:
             x, y = numbers(a, b)
             return Atom("T") if x > y else FALSE
 
+        @sub("L=?")
+        def _le(a: object, b: object) -> object:
+            x, y = numbers(a, b)
+            return Atom("T") if x <= y else FALSE
+
+        @sub("G=?")
+        def _ge(a: object, b: object) -> object:
+            x, y = numbers(a, b)
+            return Atom("T") if x >= y else FALSE
+
+        @sub("0?")
+        def _zero(a: object) -> object:
+            return Atom("T") if numbers(a)[0] == 0 else FALSE
+
+        @sub("1?")
+        def _one(a: object) -> object:
+            return Atom("T") if numbers(a)[0] == 1 else FALSE
+
         @sub("+")
         def _add(*values: object) -> object:
             return sum(numbers(*values))
@@ -859,10 +1309,76 @@ class MdlEvaluator:
             values = numbers(first, *rest)
             return -values[0] if not rest else values[0] - sum(values[1:])
 
+        @sub("*")
+        def _mul(*values: object) -> object:
+            result = 1
+            for x in numbers(*values):
+                result *= x
+            return result
+
+        @sub("/")
+        def _div(first: object, *rest: object) -> object:
+            result, *divisors = numbers(first, *rest)
+            for d in divisors:
+                if d == 0:
+                    raise MdlError("division by zero")
+                quotient = abs(result) // abs(d)  # MDL の割り算は 0 の方へ切り捨てる
+                result = quotient if (result < 0) == (d < 0) else -quotient
+            return result
+
+        @sub("MOD")
+        def _mod(a: object, b: object) -> object:
+            x, d = numbers(a, b)
+            if d == 0:
+                raise MdlError("division by zero")
+            return x % d  # MDL の MOD は割る数と同じ符号 (Python の % と同じ)
+
+        @sub("MIN")
+        def _min(*values: object) -> object:
+            return min(numbers(*values))
+
+        @sub("MAX")
+        def _max(*values: object) -> object:
+            return max(numbers(*values))
+
+        # MDL の語は 36 ビット (PDP-10)。LSH は論理シフトなので、語の幅で切り詰める
+        word_mask = (1 << 36) - 1
+
+        @sub("LSH")
+        def _lsh(value: object, amount: object) -> object:
+            # 正なら左へ、負なら右へずらす (例: Seastalker の LT5 の <LSH <1 .A> 12>)
+            x, n = numbers(value, amount)
+            x &= word_mask
+            return (x << n) & word_mask if n >= 0 else x >> -n
+
+        @sub("ORB")
+        def _orb(*values: object) -> object:
+            result = 0
+            for x in numbers(*values):
+                result |= x
+            return result
+
+        @sub("ANDB")
+        def _andb(*values: object) -> object:
+            result = -1
+            for x in numbers(*values):
+                result &= x
+            return result
+
+        @sub("XORB")
+        def _xorb(*values: object) -> object:
+            # Sherlock の SET-MYCROFT-STATE の <ANDB ,MYCROFT-STATE <XORB .BITS -1>>
+            result = 0
+            for x in numbers(*values):
+                result ^= x
+            return result
+
         type_names = {
             "ATOM": lambda v: isinstance(v, Atom),
             "FIX": lambda v: isinstance(v, int),
-            "STRING": lambda v: isinstance(v, MString),
+            "STRING": lambda v: isinstance(v, MString) or (isinstance(v, MBuffer) and v.is_string),
+            "VECTOR": lambda v: isinstance(v, MBuffer) and not v.is_string,
+            "TABLE": lambda v: isinstance(v, CTable) and v.type_name == "TABLE",
             "ZSTRING": lambda v: False,
             "CHARACTER": lambda v: isinstance(v, Char),
             "LIST": lambda v: isinstance(v, MList) and v.kind == "LIST",
@@ -880,7 +1396,11 @@ class MdlEvaluator:
             for kind in kinds:
                 if not isinstance(kind, Atom):
                     raise MdlError("TYPE? with a non-atom")
+                if isinstance(value, CTable) and kind.name.upper() == value.type_name:
+                    return kind  # DEFSTRUCT の型 (<TYPE? .X FIELD>)
                 test = type_names.get(kind.name.upper())
+                if test is None and isinstance(value, CTable):
+                    continue
                 if test is None:
                     raise MdlError(f"TYPE? {kind.name} is not supported")
                 if test(value):
@@ -897,6 +1417,8 @@ def _seq(struct: object) -> list[object]:
         return list(struct.items())
     if isinstance(struct, MString):
         return [Char(c) for c in struct.text]
+    if isinstance(struct, MBuffer):
+        return struct.values()
     if struct is FALSE:
         return []
     if isinstance(struct, (GVal, LVal)):
@@ -921,7 +1443,11 @@ def _parse_params(params: object) -> list[Param]:
         raise MdlError("argument list is not a list")
     out: list[Param] = []
     section = "req"
+    skip_next = False
     for item in params.items():
+        if skip_next:
+            skip_next = False
+            continue
         if isinstance(item, MString):
             marker = item.text.upper()
             if marker in AUX_MARKERS:
@@ -942,12 +1468,22 @@ def _parse_params(params: object) -> list[Param]:
             if not parts:
                 raise MdlError("empty argument")
             target = parts[0]
-            if len(parts) > 1:
+            if isinstance(target, Atom) and target.name.endswith(":") and len(parts) > 1:
+                if len(parts) > 2:
+                    default = parts[2]
+            elif len(parts) > 1:
                 default = parts[1]
         quoted = isinstance(target, Quote)
         if quoted:
             target = target.value  # type: ignore[union-attr]
         if not isinstance(target, Atom):
             raise MdlError(f"bad argument {target!r}")
-        out.append(Param(target.name, section, quoted, default))
+        name = target.name
+        if name.endswith(":"):
+            name = name[:-1]
+            if not isinstance(item, MList):
+                skip_next = True
+        elif ":" in name and "!-" not in name:
+            name = name.split(":", 1)[0]
+        out.append(Param(name, section, quoted, default))
     return out

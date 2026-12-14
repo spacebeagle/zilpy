@@ -17,7 +17,6 @@ from .mdl_compat import *
 from .objects import *
 from .saves import *
 from .screen import *
-from .source_fixes import *
 from .tables import *
 from .vocab import *
 
@@ -32,7 +31,6 @@ from . import mdl_compat
 from . import objects
 from . import saves
 from . import screen
-from . import source_fixes
 from . import tables
 from . import vocab
 from .io import _describe

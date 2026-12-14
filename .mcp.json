@@ -1,0 +1,449 @@
+{
+    "mcpServers":  {
+                       "amfv":  {
+                                    "command":  "python",
+                                    "args":  [
+                                                 "ZilMcp.py",
+                                                 "out/amfv",
+                                                 "--entry",
+                                                 "s5"
+                                             ]
+                                },
+                       "amfv-lua":  {
+                                        "command":  "python",
+                                        "args":  [
+                                                     "tools/lua_lupa.py",
+                                                     "ZilMcp.lua",
+                                                     "lua/amfv",
+                                                     "--entry",
+                                                     "s5"
+                                                 ]
+                                    },
+                       "bureaucracy":  {
+                                           "command":  "python",
+                                           "args":  [
+                                                        "ZilMcp.py",
+                                                        "out/bureaucracy",
+                                                        "--entry",
+                                                        "b"
+                                                    ]
+                                       },
+                       "bureaucracy-lua":  {
+                                               "command":  "python",
+                                               "args":  [
+                                                            "tools/lua_lupa.py",
+                                                            "ZilMcp.lua",
+                                                            "lua/bureaucracy",
+                                                            "--entry",
+                                                            "b"
+                                                        ]
+                                           },
+                       "deadline":  {
+                                        "command":  "python",
+                                        "args":  [
+                                                     "ZilMcp.py",
+                                                     "out/deadline"
+                                                 ]
+                                    },
+                       "deadline-lua":  {
+                                            "command":  "python",
+                                            "args":  [
+                                                         "tools/lua_lupa.py",
+                                                         "ZilMcp.lua",
+                                                         "lua/deadline"
+                                                     ]
+                                        },
+                       "enchanter":  {
+                                         "command":  "python",
+                                         "args":  [
+                                                      "ZilMcp.py",
+                                                      "out/enchanter"
+                                                  ]
+                                     },
+                       "enchanter-lua":  {
+                                             "command":  "python",
+                                             "args":  [
+                                                          "tools/lua_lupa.py",
+                                                          "ZilMcp.lua",
+                                                          "lua/enchanter"
+                                                      ]
+                                         },
+                       "hitchhikersguide":  {
+                                                "command":  "python",
+                                                "args":  [
+                                                             "ZilMcp.py",
+                                                             "out/hitchhikersguide",
+                                                             "--entry",
+                                                             "s4"
+                                                         ]
+                                            },
+                       "hitchhikersguide-lua":  {
+                                                    "command":  "python",
+                                                    "args":  [
+                                                                 "tools/lua_lupa.py",
+                                                                 "ZilMcp.lua",
+                                                                 "lua/hitchhikersguide",
+                                                                 "--entry",
+                                                                 "s4"
+                                                             ]
+                                                },
+                       "lurkinghorror":  {
+                                             "command":  "python",
+                                             "args":  [
+                                                          "ZilMcp.py",
+                                                          "out/lurkinghorror",
+                                                          "--entry",
+                                                          "h1"
+                                                      ]
+                                         },
+                       "lurkinghorror-lua":  {
+                                                 "command":  "python",
+                                                 "args":  [
+                                                              "tools/lua_lupa.py",
+                                                              "ZilMcp.lua",
+                                                              "lua/lurkinghorror",
+                                                              "--entry",
+                                                              "h1"
+                                                          ]
+                                             },
+                       "planetfall":  {
+                                          "command":  "python",
+                                          "args":  [
+                                                       "ZilMcp.py",
+                                                       "out/planetfall"
+                                                   ]
+                                      },
+                       "planetfall-lua":  {
+                                              "command":  "python",
+                                              "args":  [
+                                                           "tools/lua_lupa.py",
+                                                           "ZilMcp.lua",
+                                                           "lua/planetfall"
+                                                       ]
+                                          },
+                       "sorcerer":  {
+                                        "command":  "python",
+                                        "args":  [
+                                                     "ZilMcp.py",
+                                                     "out/sorcerer"
+                                                 ]
+                                    },
+                       "sorcerer-lua":  {
+                                            "command":  "python",
+                                            "args":  [
+                                                         "tools/lua_lupa.py",
+                                                         "ZilMcp.lua",
+                                                         "lua/sorcerer"
+                                                     ]
+                                        },
+                       "spellbreaker":  {
+                                            "command":  "python",
+                                            "args":  [
+                                                         "ZilMcp.py",
+                                                         "out/spellbreaker",
+                                                         "--entry",
+                                                         "z6"
+                                                     ]
+                                        },
+                       "spellbreaker-lua":  {
+                                                "command":  "python",
+                                                "args":  [
+                                                             "tools/lua_lupa.py",
+                                                             "ZilMcp.lua",
+                                                             "lua/spellbreaker",
+                                                             "--entry",
+                                                             "z6"
+                                                         ]
+                                            },
+                       "suspended":  {
+                                         "command":  "python",
+                                         "args":  [
+                                                      "ZilMcp.py",
+                                                      "out/suspended"
+                                                  ]
+                                     },
+                       "suspended-lua":  {
+                                             "command":  "python",
+                                             "args":  [
+                                                          "tools/lua_lupa.py",
+                                                          "ZilMcp.lua",
+                                                          "lua/suspended"
+                                                      ]
+                                         },
+                       "trinity":  {
+                                       "command":  "python",
+                                       "args":  [
+                                                    "ZilMcp.py",
+                                                    "out/trinity"
+                                                ]
+                                   },
+                       "trinity-lua":  {
+                                           "command":  "python",
+                                           "args":  [
+                                                        "tools/lua_lupa.py",
+                                                        "ZilMcp.lua",
+                                                        "lua/trinity"
+                                                    ]
+                                       },
+                       "witness":  {
+                                       "command":  "python",
+                                       "args":  [
+                                                    "ZilMcp.py",
+                                                    "out/witness"
+                                                ]
+                                   },
+                       "witness-lua":  {
+                                           "command":  "python",
+                                           "args":  [
+                                                        "tools/lua_lupa.py",
+                                                        "ZilMcp.lua",
+                                                        "lua/witness"
+                                                    ]
+                                       },
+                       "zork1":  {
+                                     "command":  "python",
+                                     "args":  [
+                                                  "ZilMcp.py",
+                                                  "out/zork1"
+                                              ]
+                                 },
+                       "zork1-lua":  {
+                                         "command":  "python",
+                                         "args":  [
+                                                      "tools/lua_lupa.py",
+                                                      "ZilMcp.lua",
+                                                      "lua/zork1"
+                                                  ]
+                                     },
+                       "zork2":  {
+                                     "command":  "python",
+                                     "args":  [
+                                                  "ZilMcp.py",
+                                                  "out/zork2"
+                                              ]
+                                 },
+                       "zork2-lua":  {
+                                         "command":  "python",
+                                         "args":  [
+                                                      "tools/lua_lupa.py",
+                                                      "ZilMcp.lua",
+                                                      "lua/zork2"
+                                                  ]
+                                     },
+                       "zork3":  {
+                                     "command":  "python",
+                                     "args":  [
+                                                  "ZilMcp.py",
+                                                  "out/zork3"
+                                              ]
+                                 },
+                       "zork3-lua":  {
+                                         "command":  "python",
+                                         "args":  [
+                                                      "tools/lua_lupa.py",
+                                                      "ZilMcp.lua",
+                                                      "lua/zork3"
+                                                  ]
+                                     },
+                       "stationfall":  {
+                                           "command":  "python",
+                                           "args":  [
+                                                        "ZilMcp.py",
+                                                        "out/stationfall",
+                                                        "--entry",
+                                                        "s6"
+                                                    ]
+                                       },
+                       "stationfall-lua":  {
+                                               "command":  "python",
+                                               "args":  [
+                                                            "tools/lua_lupa.py",
+                                                            "ZilMcp.lua",
+                                                            "lua/stationfall",
+                                                            "--entry",
+                                                            "s6"
+                                                        ]
+                                           },
+                       "moonmist":  {
+                                        "command":  "python",
+                                        "args":  [
+                                                     "ZilMcp.py",
+                                                     "out/moonmist"
+                                                 ]
+                                    },
+                       "moonmist-lua":  {
+                                            "command":  "python",
+                                            "args":  [
+                                                         "tools/lua_lupa.py",
+                                                         "ZilMcp.lua",
+                                                         "lua/moonmist"
+                                                     ]
+                                        },
+                       "ballyhoo":  {
+                                        "command":  "python",
+                                        "args":  [
+                                                     "ZilMcp.py",
+                                                     "out/ballyhoo",
+                                                     "--entry",
+                                                     "m4"
+                                                 ]
+                                    },
+                       "ballyhoo-lua":  {
+                                            "command":  "python",
+                                            "args":  [
+                                                         "tools/lua_lupa.py",
+                                                         "ZilMcp.lua",
+                                                         "lua/ballyhoo",
+                                                         "--entry",
+                                                         "m4"
+                                                     ]
+                                        },
+                       "cutthroats":  {
+                                          "command":  "python",
+                                          "args":  [
+                                                       "ZilMcp.py",
+                                                       "out/cutthroats"
+                                                   ]
+                                      },
+                       "cutthroats-lua":  {
+                                              "command":  "python",
+                                              "args":  [
+                                                           "tools/lua_lupa.py",
+                                                           "ZilMcp.lua",
+                                                           "lua/cutthroats"
+                                                       ]
+                                          },
+                       "hollywoodhijinx":  {
+                                               "command":  "python",
+                                               "args":  [
+                                                            "ZilMcp.py",
+                                                            "out/hollywoodhijinx",
+                                                            "--entry",
+                                                            "hijinx"
+                                                        ]
+                                           },
+                       "hollywoodhijinx-lua":  {
+                                                   "command":  "python",
+                                                   "args":  [
+                                                                "tools/lua_lupa.py",
+                                                                "ZilMcp.lua",
+                                                                "lua/hollywoodhijinx",
+                                                                "--entry",
+                                                                "hijinx"
+                                                            ]
+                                               },
+                       "infidel":  {
+                                       "command":  "python",
+                                       "args":  [
+                                                    "ZilMcp.py",
+                                                    "out/infidel"
+                                                ]
+                                   },
+                       "infidel-lua":  {
+                                           "command":  "python",
+                                           "args":  [
+                                                        "tools/lua_lupa.py",
+                                                        "ZilMcp.lua",
+                                                        "lua/infidel"
+                                                    ]
+                                       },
+                       "nordandbert":  {
+                                           "command":  "python",
+                                           "args":  [
+                                                        "ZilMcp.py",
+                                                        "out/nordandbert",
+                                                        "--entry",
+                                                        "j3"
+                                                    ]
+                                       },
+                       "nordandbert-lua":  {
+                                               "command":  "python",
+                                               "args":  [
+                                                            "tools/lua_lupa.py",
+                                                            "ZilMcp.lua",
+                                                            "lua/nordandbert",
+                                                            "--entry",
+                                                            "j3"
+                                                        ]
+                                           },
+                       "plunderedhearts":  {
+                                               "command":  "python",
+                                               "args":  [
+                                                            "ZilMcp.py",
+                                                            "out/plunderedhearts",
+                                                            "--entry",
+                                                            "plundered"
+                                                        ]
+                                           },
+                       "plunderedhearts-lua":  {
+                                                   "command":  "python",
+                                                   "args":  [
+                                                                "tools/lua_lupa.py",
+                                                                "ZilMcp.lua",
+                                                                "lua/plunderedhearts",
+                                                                "--entry",
+                                                                "plundered"
+                                                            ]
+                                               },
+                       "seastalker":  {
+                                          "command":  "python",
+                                          "args":  [
+                                                       "ZilMcp.py",
+                                                       "out/seastalker"
+                                                   ]
+                                      },
+                       "seastalker-lua":  {
+                                              "command":  "python",
+                                              "args":  [
+                                                           "tools/lua_lupa.py",
+                                                           "ZilMcp.lua",
+                                                           "lua/seastalker"
+                                                       ]
+                                          },
+                       "starcross":  {
+                                         "command":  "python",
+                                         "args":  [
+                                                      "ZilMcp.py",
+                                                      "out/starcross"
+                                                  ]
+                                     },
+                       "starcross-lua":  {
+                                             "command":  "python",
+                                             "args":  [
+                                                          "tools/lua_lupa.py",
+                                                          "ZilMcp.lua",
+                                                          "lua/starcross"
+                                                      ]
+                                         },
+                       "suspect":  {
+                                       "command":  "python",
+                                       "args":  [
+                                                    "ZilMcp.py",
+                                                    "out/suspect"
+                                                ]
+                                   },
+                       "suspect-lua":  {
+                                           "command":  "python",
+                                           "args":  [
+                                                        "tools/lua_lupa.py",
+                                                        "ZilMcp.lua",
+                                                        "lua/suspect"
+                                                    ]
+                                       },
+                       "wishbringer":  {
+                                           "command":  "python",
+                                           "args":  [
+                                                        "ZilMcp.py",
+                                                        "out/wishbringer"
+                                                    ]
+                                       },
+                       "wishbringer-lua":  {
+                                               "command":  "python",
+                                               "args":  [
+                                                            "tools/lua_lupa.py",
+                                                            "ZilMcp.lua",
+                                                            "lua/wishbringer"
+                                                        ]
+                                           }
+                   }
+}

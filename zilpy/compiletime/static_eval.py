@@ -11,6 +11,12 @@ from zilpy.compiletime.errors import ConversionError
 from zilpy.constants import COMPARE_OPS, COMPILER_ATOMS, INTEGER_RE, TRUE_TESTS
 from zilpy.front.nodes import ZExp, ZList, ZNode, ZString, ZSymbol, form_name, is_ignorable, to_identifier, zil_text
 
+# ZILCH が組み込みで定義している指示の名前。<GASSIGNED? ...> の判定でだけ定義済みとみなす
+# (COMPILER_ATOMS と違い、生成コードの名前の解決には使わない)。
+# 例: Cutthroats の <COND (<NOT <GASSIGNED? ZSTR-ON>> <SETG ZSTR-ON <SETG ZSTR-OFF ,TIME>>)>
+# は、MDL でロードしたときだけ ZSTR-ON を何もしない関数 (TIME) にする
+COMPILER_DIRECTIVE_ATOMS: frozenset[str] = frozenset({"ZSTR-ON", "ZSTR-OFF"})
+
 
 def gassigned(
     name: str,
@@ -23,7 +29,8 @@ def gassigned(
     (例: Spellbreaker の `<COND (<GASSIGNED? ZILCH> <DEFMAC ...>) (ELSE <DEFINE ...>)>`
     は、コンパイル時のマクロ定義を選ぶ。ELSE は MDL インタプリタ用の定義。)
 
-    - ZILCH、またはコンパイル時に値の決まる名前 (static_values) なら真
+    - ZILCH、ZILCH の組み込みの指示 (ZSTR-ON・ZSTR-OFF)、またはコンパイル時に値の決まる名前
+      (static_values) なら真
     - ソースのどこにも定義のない名前 (PREDGEN、MUDDLE、V3 の作品の PLUS-MODE など) は偽
     - それ以外 (定義はあるが、値が変換時に決まらない名前) は決まらない (None)
 
@@ -32,7 +39,8 @@ def gassigned(
         static_values: コンパイル時に決まる値 (識別子 -> 整数)。
         defined_names: ソースのどこかで定義される名前 (識別子)。None なら、偽と決めることはしない。
     """
-    if name.upper() in COMPILER_ATOMS or to_identifier(name) in static_values:
+    upper = name.upper()
+    if upper in COMPILER_ATOMS or upper in COMPILER_DIRECTIVE_ATOMS or to_identifier(name) in static_values:
         return True
     if defined_names is not None and to_identifier(name) not in defined_names:
         return False

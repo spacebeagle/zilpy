@@ -18,8 +18,78 @@ function ZG._set_io(output_fn, input_fn, embedded)
     _embedded = embedded == true
 end
 
--- 上のウィンドウ (ステータス表示) を選んでいる間の出力は捨てる (ZilRuntime.py と同じ)
+-- 上のウィンドウ (1) を選んでいる間の出力は、通常の出力に流さず、上のウィンドウの画面に書く。
+-- 画面は 1 文字入力 (INPUT) を待つときにだけ表示する (ZilRuntime.py の screen.py と同じ)
 _upper_window = false
+_upper_screen = {}      -- 行番号 -> 文字の配列 (1 始まり)
+_upper_row, _upper_col = 1, 1
+_upper_dirty = false
+_pending_keys = {}      -- INPUT で 1 行に打ったキーの残り
+
+function reset_upper_screen()
+    _upper_screen = {}
+    _upper_row, _upper_col = 1, 1
+    _upper_dirty = false
+    _pending_keys = {}
+end
+
+function write_upper_screen(text)
+    for i = 1, #text do
+        local ch = text:sub(i, i)
+        if ch == "\n" then
+            _upper_row, _upper_col = _upper_row + 1, 1
+        else
+            local line = _upper_screen[_upper_row]
+            if line == nil then
+                line = {}
+                _upper_screen[_upper_row] = line
+            end
+            for c = #line + 1, _upper_col - 1 do line[c] = " " end
+            line[_upper_col] = ch
+            _upper_col = _upper_col + 1
+        end
+    end
+    _upper_dirty = true
+end
+
+-- 上のウィンドウに前の行入力のあとで書かれた内容があれば、通常の出力に表示する。
+-- 空でない行だけを、共通の左の余白を除いて出す。カーソルの位置は _ で示す
+function show_upper_screen()
+    if not _upper_dirty then return end
+    _upper_dirty = false
+    -- 空の行 (空の画面) は出さず、カーソルの印も付けない
+    local rows = {}
+    for r, line in pairs(_upper_screen) do
+        if table.concat(line):find("%S") then rows[#rows + 1] = r end
+    end
+    table.sort(rows)
+    local lines = {}
+    for _, r in ipairs(rows) do
+        local chars = {}
+        for c, ch in ipairs(_upper_screen[r]) do chars[c] = ch end
+        if r == _upper_row then
+            for c = #chars + 1, _upper_col do chars[c] = " " end
+            if chars[_upper_col] == " " then
+                chars[_upper_col] = "_"
+            else
+                table.insert(chars, _upper_col, "_")
+            end
+        end
+        local text = table.concat(chars):gsub("%s+$", "")
+        if text:find("%S") then lines[#lines + 1] = text end
+    end
+    if #lines == 0 then return end
+    local margin = math.huge
+    for _, text in ipairs(lines) do
+        local lead = #text:match("^ *")
+        if lead < margin then margin = lead end
+    end
+    for i, text in ipairs(lines) do lines[i] = text:sub(margin + 1) end
+    local saved = _upper_window
+    _upper_window = false
+    out_write("\n" .. table.concat(lines, "\n") .. "\n")
+    _upper_window = saved
+end
 
 function out_write(s)
     local text = tostring(s)
@@ -27,7 +97,10 @@ function out_write(s)
         _capture_chars[#_capture_chars + 1] = text
         return
     end
-    if _upper_window then return end
+    if _upper_window then
+        write_upper_screen(text)
+        return
+    end
     if _io_output then
         _io_output(text)
     else
@@ -171,6 +244,10 @@ function ZG.READ(inbuf, lexv)
         if v == lexv then lexv_key = k end
     end
     io.flush()
+    -- 行入力の前に上のウィンドウに書かれたもの (毎ターンのステータス表示) は表示しない。
+    -- 1 文字入力 (INPUT) 用に打ち込んだキーの残りも捨てる (ZilRuntime.py の READ と同じ)
+    _upper_dirty = false
+    _pending_keys = {}
     local line = _io_input and _io_input() or io.read("*l")
     if line == nil then ZG.QUIT() end
     if inbuf_key and is_table(rawget(ZG, inbuf_key)) then inbuf = rawget(ZG, inbuf_key) end
@@ -215,7 +292,7 @@ function ZG.READ(inbuf, lexv)
         local pos = 2 + (t_i - 1) * 4
         _finalize_vocabulary()
         local w = _vocab[_norm_key(word)]
-        local entry = (w and next(w.parts) ~= nil) and w or 0
+        local entry = (w and (next(w.parts) ~= nil or w.registered)) and w or 0
         ZG.PUTB(lexv, pos, entry)
         ZG.PUTB(lexv, pos + 1, false)
         ZG.PUTB(lexv, pos + 2, #word)

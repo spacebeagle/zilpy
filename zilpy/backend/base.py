@@ -26,12 +26,13 @@ from zilpy.constants import (
     DECLARATION_FORMS,
     ENTRY_ROUTINE,
     ESCAPE_RE,
+    INC_TESTS,
     GLOBALS_NAME,
     INTEGER_RE,
+    OCTAL_RE,
     NESTED_DECLARATION_FORMS,
     NOOP_DIRECTIVES,
     RUNTIME_TELL_TOKENS,
-    SILENT_ROUTINES,
 )
 from zilpy.backend.mode import DISCARD_MODE, Mode, RETURN_MODE
 from zilpy.compiletime.lowering import (
@@ -46,6 +47,7 @@ from zilpy.compiletime.lowering import (
 )
 from zilpy.compiletime.lowcore import LOWCORE_FORMS, lower_lowcore_form
 from zilpy.compiletime.sourcemap import ZilMap
+from zilpy.compiletime.zildict import ZilDict
 from zilpy.compiletime.builtin_macros import BUILTIN_MACROS
 from zilpy.compiletime.macro_registry import BUILTIN, EXPAND, GAME, MacroInfo, MacroRegistry
 from zilpy.compiletime.mdl import MdlError
@@ -55,7 +57,9 @@ from zilpy.front.nodes import (
     ZExp,
     ZList,
     ZNode,
+    ZString,
     ZSymbol,
+    char_literal,
     form_name,
     is_comment,
     is_ignorable,
@@ -77,6 +81,29 @@ LOCATED_FORMS = frozenset({"ROUTINE", "DEFINE", "OBJECT", "ROOM", "GLOBAL", "CON
 NOTE_WIDTH = 80
 # マクロの定義をコメントにしたときの、区切りの線の幅
 RULE_WIDTH = 72
+
+
+def _without_pattern(flags: ZList) -> ZList:
+    """表の指定 `(... PATTERN (BYTE [REST WORD]) ...)` から PATTERN とその型の並びを除く。
+
+    PATTERN は要素の幅 (バイトかワードか) をコンパイラに教えるだけで、ZilPy では要素ごとの
+    `#BYTE` などで決まる。残すと、ランタイムが指定の並びと見なせず、最初の要素にしてしまう
+    (Bureaucracy の NERD-ARRIVALS で PICK-NEXT が止まった)。
+    """
+    items = list(flags.items)
+    out: list[ZNode] = []
+    index = 0
+    while index < len(items):
+        item = items[index]
+        if isinstance(item, ZSymbol) and item.text.upper() == "PATTERN":
+            index += 1
+            while index < len(items) and is_ignorable(items[index]):
+                index += 1
+            index += 1  # 型の並び
+            continue
+        out.append(item)
+        index += 1
+    return flags if len(out) == len(items) else ZList(flags.kind, out, flags.span)
 
 
 class TranscoderBase:
@@ -160,6 +187,8 @@ class TranscoderBase:
         self.source_file = ""
         # 名前と位置の対応表 (zilmap.json。ProjectBuilder が全モジュールで共有するものを設定する)
         self.zilmap = ZilMap("")
+        # 語彙辞書 (zildict.json。ProjectBuilder が全モジュールで共有するものを設定する)
+        self.zildict = ZilDict()
         self._mapped_nodes: set[int] = set()  # 対応表に載せたノード (_record_definition)
         # 変換中の文で展開したマクロの注記 (展開した元のノードの id, 注記)
         self._notes: list[tuple[int, str]] = []
@@ -191,6 +220,8 @@ class TranscoderBase:
         self._pre: list[str] = []  # 式の直前に巻き上げる文
         # 囲んでいるループの (値の扱い方, 脱出を知らせる変数)。変数は Lua 版の AGAIN 用
         self._loops: list[tuple[Mode, str | None]] = []
+        # 変換中のルーチンの活性化名 (<DEFINE NAME ACT (...)> の ACT。大文字)。なければ None
+        self._routine_activation: str | None = None
         self._in_function = False
         self._helpers: set[str] | None = None  # DEFMAC から呼ばれる名前
         self._temp_count = 0
@@ -304,12 +335,124 @@ class TranscoderBase:
             if symbol is not None:
                 names.append(symbol.text)
         names += [text[1:] for text in referenced_locals(body)]
+        # 変換中のルーチンのローカル変数 (接頭辞のない <IGRTR? X ...> がローカルかを決めるのに使う)
+        self._routine_locals = {zil_name.upper() for zil_name in names}
         mapping: dict[str, str] = {}
         for zil_name in dict.fromkeys(names):
             generated = self._param_name(ZSymbol(zil_name, args_node.span))
             if generated != to_identifier(zil_name):
                 mapping[zil_name] = generated
         self.zilmap.add_locals(to_identifier(routine), mapping)
+
+    @staticmethod
+    def _dict_token(node: ZNode) -> str | None:
+        """語彙宣言やプロパティのノードから単語文字列を取り出す。"""
+        while isinstance(node, ZExp) and node.kind == "QUOTE" and node.item is not None:
+            node = node.item
+        if isinstance(node, ZString):
+            return node.text
+        if isinstance(node, ZSymbol):
+            text = node.text
+            if len(text) > 1 and text[0] in ",.":
+                return None
+            return ESCAPE_RE.sub(r"\1", text)
+        return None
+
+    def _record_word_literal(self, raw: str) -> None:
+        """W?NAME リテラルを zildict に code_literal として記録する。"""
+        self.zildict.add(raw, "code_literal")
+
+    def _record_declaration_words(self, name: str, args: list[ZNode]) -> None:
+        """SYNTAX・SYNONYM・BUZZ・DIRECTIONS・VOC・PSEUDO などの宣言から語彙を記録する。"""
+        if name == "SYNTAX":
+            left: list[ZNode] = []
+            for arg in args:
+                if isinstance(arg, ZSymbol) and arg.text == "=":
+                    break
+                left.append(arg)
+            if not left:
+                return
+            verb = self._dict_token(left[0])
+            if verb:
+                self.zildict.add(verb, "verb", "syntax")
+            for arg in left[1:]:
+                if isinstance(arg, ZSymbol):
+                    token = self._dict_token(arg)
+                    if token and token.upper() != "OBJECT":
+                        self.zildict.add(token, "preposition", "syntax")
+            return
+        if name == "SYNONYM":
+            tokens = [t for arg in args if (t := self._dict_token(arg))]
+            self.zildict.add_synonym_group(tokens)
+            return
+        tag_map = {
+            "VERB-SYNONYM": "verb",
+            "PREP-SYNONYM": "preposition",
+            "ADJ-SYNONYM": "adjective",
+            "DIR-SYNONYM": "direction",
+            "BUZZ": "buzz",
+            "DIRECTIONS": "direction",
+        }
+        if name in tag_map:
+            tag = tag_map[name]
+            for arg in args:
+                token = self._dict_token(arg)
+                if token:
+                    self.zildict.add(token, tag)
+            return
+        if name == "VOC" and args:
+            token = self._dict_token(args[0])
+            if not token:
+                return
+            part_map = {
+                "ADJ": "adjective",
+                "ADJECTIVE": "adjective",
+                "NOUN": "noun",
+                "OBJECT": "noun",
+                "BUZZ": "buzz",
+                "VERB": "verb",
+                "PREP": "preposition",
+                "PREPOSITION": "preposition",
+                "DIR": "direction",
+                "DIRECTION": "direction",
+            }
+            part = self._dict_token(args[1]).upper() if len(args) > 1 and self._dict_token(args[1]) else ""
+            if part in part_map:
+                self.zildict.add(token, part_map[part], "code_literal")
+            else:
+                self.zildict.add(token, "code_literal")
+            return
+        if name == "PSEUDO":
+            for arg in args:
+                if not isinstance(arg, ZList):
+                    continue
+                items = [item for item in arg.items if not is_ignorable(item)]
+                if len(items) < 2:
+                    continue
+                adj = self._dict_token(items[0])
+                noun = self._dict_token(items[1])
+                if adj:
+                    self.zildict.add(adj, "adjective", "pseudo")
+                if noun:
+                    self.zildict.add(noun, "pseudo")
+
+    def _record_object_property_words(self, prop_name: str, value_nodes: list[ZNode]) -> None:
+        """OBJECT / ROOM の SYNONYM・ADJECTIVE・PSEUDO プロパティから語彙を記録する。"""
+        if prop_name == "SYNONYM":
+            for node in value_nodes:
+                token = self._dict_token(node)
+                if token:
+                    self.zildict.add(token, "noun")
+        elif prop_name == "ADJECTIVE":
+            for node in value_nodes:
+                token = self._dict_token(node)
+                if token:
+                    self.zildict.add(token, "adjective")
+        elif prop_name == "PSEUDO":
+            for index in range(0, len(value_nodes), 2):
+                token = self._dict_token(value_nodes[index])
+                if token:
+                    self.zildict.add(token, "pseudo")
 
     def _param_name(self, node: ZNode, local: bool = True) -> str:
         raise NotImplementedError
@@ -471,6 +614,8 @@ class TranscoderBase:
             if lines is not None:
                 return lines
             return [f"{self.COMMENT} DEFINE {name}: helper of compile-time macros (not transcoded)"]
+        if name.upper() in self.macros.compile_time_defines:
+            return [f"{self.COMMENT} DEFINE20 {name}: compile-time function (evaluated when transcoding)"]
         if name.upper() in (*DECLARATION_FORMS, "IFSOUND"):
             lines = [f"{self.COMMENT} DEFINE {name}: compile-time function (provided by the runtime)"]
             if name.upper() == "PSEUDO":
@@ -479,23 +624,6 @@ class TranscoderBase:
                 lines.append(self.PSEUDO_TRIPLES_CALL)
             return lines
         return None
-
-    def _silenced_body(self, name: str, body: list[ZNode]) -> tuple[list[ZNode], list[str]]:
-        """効果音のルーチン (zilpy.constants.SILENT_ROUTINES) なら、本体を T (何もしないで真を返す) にする。
-
-        引数の宣言は残す (呼び出し側の引数の数は変わらない)。
-
-        Returns:
-            (本体, ルーチンの前に出力するコメントの行)。
-        """
-        if name.upper() not in SILENT_ROUTINES or not body:
-            return body, []
-        span = body[0].span
-        comment = [
-            f"{self.COMMENT} ROUTINE {name}: 効果音を鳴らすルーチン。ZilPy は効果音を出さないので、",
-            f"{self.COMMENT} 本体を何もしない (真を返す) ものにした (zilpy.constants.SILENT_ROUTINES)。",
-        ]
-        return [ZSymbol("T", span)], self._comment_block(comment)
 
     def _macro_helpers(self) -> set[str]:
         """DEFMAC の本体から呼ばれている名前 (lowering.macro_helper_names)。"""
@@ -618,6 +746,14 @@ class TranscoderBase:
                 return True
         return False
 
+    def _game_byte_is_orb(self) -> bool:
+        """作品の BYTE が、引数を OR したバイトを作る MDL の関数
+        (`<DEFINE BYTE ("TUPLE" TUP) <CHTYPE <ORB !.TUP> BYTE>>`。Hollywood Hijinx) か。"""
+        info = self.macros.defines.get("BYTE")
+        if info is None:
+            return False
+        return "<CHTYPE <ORB !.TUP> BYTE>" in " ".join(info.source.split())
+
     def _game_defines(self, name: str) -> bool:
         """作品が name を ROUTINE・DEFMAC などで定義しているか (定義があれば組み込みの書き換えをしない)。"""
         return to_identifier(name) in self.global_names or name.upper() in self.macros.macros
@@ -626,7 +762,8 @@ class TranscoderBase:
         """コンパイラ (ZILCH) の組み込みのフォームを、変換できるフォームに書き換える。
 
         - `<LOWCORE ...>` / `<LOWCORE-TABLE ...>`: ヘッダ (アドレス 0) の読み書き (compiletime/lowcore.py)
-        - `<T? X>`: `<NOT <ZERO? X>>` (lowering.lower_true_test)
+        - `<T? X>`: `<NOT <ZERO? X>>` (lowering.lower_true_test)、`<F? X>`: `<ZERO? X>`
+        - `<CHTYPE X 型>`: X
 
         作品が同じ名前を定義していれば、作品の定義を使う (書き換えない)。
         """
@@ -637,6 +774,44 @@ class TranscoderBase:
             return lower_lowcore_form(node)
         if name == "T?":
             return lower_true_test(node) or node
+        if name == "F?":
+            # T? の逆 (X が 0 なら真)。Bureaucracy の forms.zil の <F? <FIELD-FCN .F>>
+            args = [item for item in node.items[1:] if not is_ignorable(item)]
+            if len(args) == 1:
+                return ZList("angle", [ZSymbol("ZERO?", node.span), args[0]], node.span)
+            return node
+        if name == "ASCII":
+            # <ASCII !\a> は文字コード (数)。文字リテラルも数にしたので、ランタイムの ASCII (数を
+            # 文字に戻す) を通さずに数のまま使う (Bureaucracy の forms.zil の %<ASCII !\a>)
+            args = [item for item in node.items[1:] if not is_ignorable(item)]
+            char = char_literal(args[0]) if len(args) == 1 else None
+            if char is not None:
+                return ZSymbol(str(ord(char)), node.span)
+            return node
+        if name == "CHTYPE":
+            # MDL-ZIL のルーチンの <CHTYPE .CHAR FIX> (Bureaucracy の forms.zil)。Z-machine の値に
+            # 型はないので、値そのもの
+            args = [item for item in node.items[1:] if not is_ignorable(item)]
+            if len(args) == 2 and isinstance(args[1], ZSymbol):
+                return args[0]
+            return node
+        if name in INC_TESTS:
+            # <IGRTR? X N> の接頭辞のない X は、ルーチンのローカル変数でなく、グローバル宣言された
+            # 名前ならグローバル (例: Seastalker の <IGRTR? NAME-OUTLEN ,NAME-LENGTH>。
+            # Starcross の CNT のように、同じ名前のローカル変数があればローカル)
+            items = list(node.items)
+            for index, item in enumerate(items[1:], start=1):
+                if is_ignorable(item):
+                    continue
+                if (
+                    isinstance(item, ZSymbol)
+                    and item.text[:1] not in (",", ".")
+                    and item.text.upper() not in getattr(self, "_routine_locals", set())
+                    and to_identifier(item.text) in self.global_names
+                ):
+                    items[index] = ZSymbol("," + item.text, item.span)
+                    return ZList(node.kind, items, node.span)
+                break
         return node
 
     def _compile_time(self, node: ZExp) -> tuple[bool, ZNode | None]:
@@ -801,6 +976,23 @@ class TranscoderBase:
         explanation = ["このマクロ補助関数は、変換時に評価器が実行する (生成コードでは実行されない)。"]
         return self._definition_comment("DEFINE", info, explanation)
 
+    @staticmethod
+    def _declaration_list(value: ZNode | None) -> list[ZNode] | None:
+        """value が宣言のフォーム (GLOBAL・ROUTINE など) だけを並べた丸括弧のリストなら、その要素を返す。
+
+        Returns:
+            宣言のフォームの並び。そうでなければ None (空のリストも None)。
+        """
+        if not isinstance(value, ZList) or value.kind != "paren":
+            return None
+        items = [item for item in value.items if not is_ignorable(item)]
+        if not items:
+            return None
+        for item in items:
+            if not isinstance(item, ZList) or form_name(item) not in NESTED_DECLARATION_FORMS:
+                return None
+        return items
+
     def _stmt(self, node: ZNode, mode: Mode) -> list[str]:
         """ノードを、値を mode に従って扱う文の並びに変換する。
 
@@ -822,6 +1014,14 @@ class TranscoderBase:
         if isinstance(node, ZExp) and node.kind == "EVAL":
             known, value = self._compile_time(node)
             if known:
+                declarations = self._declaration_list(value) if not self._in_function else None
+                if declarations is not None and mode.kind == "discard":
+                    # %<COND ... (T '(<GLOBAL P-ADJN <>> <GLOBAL P-XADJN <>>))> のように、
+                    # 宣言を並べたリストを返したら、1 つずつトップレベルの宣言にする (Hollywood Hijinx)
+                    lines: list[str] = []
+                    for item in declarations:
+                        lines.extend(self._stmt(item, mode))
+                    return lines
                 return [] if value is None else self._stmt(value, mode)
         if isinstance(node, ZExp) and node.kind != "QUOTE" and node.item is not None:
             return self._stmt(node.item, mode)  # %<...> などは中身を評価する
@@ -975,6 +1175,16 @@ class TranscoderBase:
         """
         args = [item for item in node.items[1:] if not is_ignorable(item)]
         value = args[0] if args else None
+        if (
+            len(args) == 2
+            and self._in_function
+            and self._routine_activation is not None
+            and isinstance(args[1], ZSymbol)
+            and args[1].text.upper() == "." + self._routine_activation
+        ):
+            # <RETURN 値 .活性化名>: ループの中からでも、ルーチンから戻る
+            # (例: Bureaucracy の <DEFINE SYNTAX-CHECK CHECK (...)> の <RETURN T .CHECK>)
+            return self._stmt(value, RETURN_MODE)  # type: ignore[arg-type]
         if self._loops:
             loop_mode, brk = self._loops[-1]
             if value is not None:
@@ -1003,7 +1213,16 @@ class TranscoderBase:
             生成された行のリスト。
         """
         if self._in_function:
-            return self._finish(self.RETURN_CONSTANTS[form_name(node) or "RTRUE"], RETURN_MODE)
+            name = form_name(node) or "RTRUE"
+            text = self.RETURN_CONSTANTS[name]
+            if name == "RFATAL":
+                # 組み込みの RFATAL は M-FATAL を返す。作品が M-FATAL を 2 以外にしていればその値
+                # (Nord and Bert は tells.zil で 8。RFATAL を <PUSH 8> と定義した misc.zil は
+                # 読み込まれないが、原作 (j3.z4) では ITAKE の失敗が ,M-FATAL と等しくなる)
+                value = self.macros.evaluator.known_global("M-FATAL")
+                if isinstance(value, int):
+                    text = str(value)
+            return self._finish(text, RETURN_MODE)
         return self._fallback(node, mode)
 
     def _stmt_again(self, node: ZList, mode: Mode) -> list[str]:
@@ -1103,6 +1322,12 @@ class TranscoderBase:
             # <ITABLE BYTE 10> のような先頭の種別もアトムとして扱う
             is_kind = name == "ITABLE" and index == 0 and isinstance(arg, ZSymbol)
             if is_flags or is_kind:
+                if is_flags:
+                    stripped = _without_pattern(arg)  # type: ignore[arg-type]
+                    if arg.items and not stripped.items:  # type: ignore[union-attr]
+                        # (PATTERN ...) だけの指定。空の () はランタイムが要素と見なすので出さない
+                        continue
+                    arg = stripped
                 values.append(self._datum(arg))
                 continue
             if isinstance(arg, ZExp) and arg.kind == "#BYTE" and arg.item is not None:
@@ -1111,6 +1336,14 @@ class TranscoderBase:
                 values.append(f"{self._runtime_fn('TBYTE')}({self._expr(arg.item)})")
                 continue
             element = form_name(arg)
+            if element == "BYTE" and isinstance(arg, ZList) and self._game_byte_is_orb():
+                # 作品の <DEFINE BYTE ("TUPLE" TUP) <CHTYPE <ORB !.TUP> BYTE>> (Hollywood Hijinx の迷路の表)。
+                # ZILCH はコンパイル時に評価して、引数を OR したバイトの要素にする
+                inner = [item for item in arg.items[1:] if not is_ignorable(item)]
+                merged = ZList("angle", [ZSymbol("BOR", arg.span), *inner], arg.span) if len(inner) > 1 else None
+                value = self._expr(merged if merged is not None else inner[0]) if inner else "0"
+                values.append(f"{self._runtime_fn('TBYTE')}({value})")
+                continue
             if element in ("BYTE", "WORD") and isinstance(arg, ZList) and not self._game_defines(element):
                 inner = [item for item in arg.items[1:] if not is_ignorable(item)]
                 if len(inner) == 1:
@@ -1145,6 +1378,9 @@ class TranscoderBase:
         """
         if isinstance(node, ZSymbol):
             text = node.text
+            if OCTAL_RE.fullmatch(text):
+                # *1000* は 8 進数 (Seastalker の (CORRIDOR *1000*))
+                return str(int(text[1:-1], 8))
             if text[:1] not in (",", ".") and text != "T" and not INTEGER_RE.fullmatch(text):
                 if to_identifier(text) not in self.global_names:
                     return self._str(ESCAPE_RE.sub(r"\1", text))

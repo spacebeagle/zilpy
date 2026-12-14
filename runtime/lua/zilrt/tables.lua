@@ -59,7 +59,8 @@ function build_table(items, default_byte, length_prefix)
     for _, item in ipairs(items) do
         if type(item) == "table" and item._is_tbyte then
             cells[idx] = item.value; idx = idx + 1
-            count = count + 1
+            -- ワードのテーブルの (LENGTH) は #BYTE の要素を数えない (tables.py の _table_length)
+            if default_byte then count = count + 1 end
         elseif default_byte then
             cells[idx] = item; idx = idx + 1
             count = count + 1
@@ -191,9 +192,15 @@ function header_table()
     return _header
 end
 
--- <GET 0 n> などのアドレス 0 はヘッダーを指す
+-- <GET 0 n> などのアドレス 0 はヘッダーを指す。ヘッダーの中 (1〜63) のアドレスは、
+-- ヘッダーをその位置からずらしたもの (ZilRuntime.py の _address と同じ。Seastalker の
+-- <GET ,NOW-TERRAIN 0> は NOW-TERRAIN が 1 (SEA-TERRAIN) のときアドレス 1 を読む)
 function _address(tbl)
     if tbl == 0 then return header_table() end
+    if math.type(tbl) == "integer" and tbl > 0 and tbl < 64 then
+        local header = header_table()
+        return new_table(header.cells, header.offset + tbl)
+    end
     return tbl
 end
 
@@ -246,6 +253,14 @@ function ZG.GET(tbl, idx)
     local v = tbl.cells[pos]
     if v == nil then return 0 end
     if type(v) == "table" and v._is_global_ref then return ZG[v.name] end
+    -- 2 つのバイトとして書かれたワードは上位・下位を合わせて読む (ZilRuntime.py の
+    -- _word_from_bytes と同じ。例: lexv の単語の長さと位置を 1 ワードとして読む)
+    if math.type(v) == "integer" and v >= 0 and v <= 0xFF then
+        local low = tbl.cells[pos + 1]
+        if math.type(low) == "integer" and low >= 0 and low <= 0xFF then
+            return v * 256 + low
+        end
+    end
     return v
 end
 
@@ -264,7 +279,7 @@ function ZG.PUT(tbl, idx, val)
     local pos = tbl.offset + (idx or 0) * 2 + 1
     tbl.cells[pos] = val
     tbl.cells[pos + 1] = false
-    return val
+    return true  -- 値を持たない命令。ZilRuntime.py の PUT と同じく真
 end
 
 function ZG.GETB(tbl, idx)
@@ -273,6 +288,7 @@ function ZG.GETB(tbl, idx)
         if idx == 0 then return _wide_exits() and 4 or 3 end
         tbl = header_table()
     end
+    tbl = _address(tbl)
     if type(tbl) == "table" and tbl._is_word then
         return tbl:getb(idx)
     end
@@ -289,7 +305,7 @@ function ZG.PUTB(tbl, idx, val)
     if not is_table(tbl) then return val end
     local pos = tbl.offset + (idx or 0) + 1
     tbl.cells[pos] = val
-    return val
+    return true  -- ZilRuntime.py の PUTB と同じく真 (Bureaucracy の SET-SEAT の値)
 end
 
 function ZG.REST(tbl, bytes)

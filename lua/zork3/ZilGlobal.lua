@@ -551,7 +551,7 @@ ZG._declare("SWORD_STATE", function() return 0 end)
 
 -- 注意: YUKS は gverbs で別の値で宣言済み (後の宣言が使われる。前の値: ZList(kind='angle', items=[ZSymbol(text='LTABLE', span=Span(start=61841, end=...)
 -- zil: 3actions.zil:52  <GLOBAL YUKS>
-ZG._declare("YUKS", function() return ZG.LTABLE("A valiant attempt.", "You can't be serious.", "An interesting idea...", "What a concept!") end)
+ZG._declare("YUKS", function() return ZG.LTABLE(0, "A valiant attempt.", "You can't be serious.", "An interesting idea...", "What a concept!") end)
 
 -- zil: 3actions.zil:80  <GLOBAL LAMP-TABLE>
 ZG._declare("LAMP_TABLE", function() return ZG.TABLE(300, "The lamp appears a bit dimmer.", 100, "The lamp is definitely dimmer now.", 50, "The lamp is nearly out.", 0) end)

@@ -155,6 +155,22 @@ def form_name(node: ZNode) -> str | None:
     return None
 
 
+def char_literal(node: ZNode) -> str | None:
+    """文字リテラル `!\\X` (読み込むと `!` の付いた `\\X`) なら、その文字を返す。
+
+    Args:
+        node: 対象のノード。
+
+    Returns:
+        文字リテラルなら 1 文字の文字列、それ以外は None。
+    """
+    if isinstance(node, ZExp) and node.kind == "LOAD":
+        node = node.item  # type: ignore[assignment]
+    if isinstance(node, ZSymbol) and len(node.text) == 2 and node.text.startswith("\\"):
+        return node.text[1]
+    return None
+
+
 def is_false_constant(node: ZNode) -> bool:
     """ノードが偽の定数 (`0` または `<>`) かを判定する。
 

@@ -89,7 +89,7 @@ def _field(node: ZNode, form: str, span: Span) -> tuple[str, int, str]:
 
 
 def lower_lowcore(node: ZList) -> ZNode:
-    """`<LOWCORE F>` / `<LOWCORE F V>` をヘッダの読み書きに書き換える。
+    """`<LOWCORE F>` / `<LOWCORE (F I)>` / `<LOWCORE F V>` をヘッダの読み書きに書き換える。
 
     Raises:
         ConversionError: フィールド名が表にない、SERIAL を LOWCORE で読み書きする、引数の数が違う。
@@ -98,7 +98,16 @@ def lower_lowcore(node: ZList) -> ZNode:
     args = [item for item in node.items[1:] if not is_ignorable(item)]
     if len(args) not in (1, 2):
         raise ConversionError(f"line {span.line}: <LOWCORE> takes a field and an optional value")
-    name, offset, width = _field(args[0], "LOWCORE", span)
+    first = args[0]
+    if isinstance(first, ZList) and first.kind == "paren":
+        parts = [item for item in first.items if not is_ignorable(item)]
+        if len(parts) != 2 or not isinstance(parts[1], ZSymbol) or not INTEGER_RE.fullmatch(parts[1].text):
+            raise ConversionError(f"line {span.line}: <LOWCORE> needs a field name")
+        name, base_offset, _ = _field(parts[0], "LOWCORE", span)
+        offset = base_offset + int(parts[1].text)
+        width = BYTE
+    else:
+        name, offset, width = _field(first, "LOWCORE", span)
     zero = _num(0, span)
     if width == BYTES:
         raise ConversionError(f"line {span.line}: <LOWCORE {name}> is a byte string; use <LOWCORE-TABLE {name} ...>")

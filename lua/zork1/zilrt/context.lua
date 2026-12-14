@@ -109,6 +109,12 @@ function ZG.BAND(a, b) return _band(a or 0, b or 0) end
 function ZG.BOR(a, b) return _bor(a or 0, b or 0) end
 ZG.ANDB = ZG.BAND
 ZG.ORB = ZG.BOR
+-- 排他的論理和 (Bureaucracy の <XORB .FIELD -1>)。(a OR b) AND NOT (a AND b)
+function ZG.BXOR(a, b)
+    a, b = a or 0, b or 0
+    return _band(_bor(a, b), _bnot(_band(a, b)))
+end
+ZG.XORB = ZG.BXOR
 function ZG.BCOM(a) return _bnot(a or 0) end
 function ZG.LSH(a, n)
     if n >= 0 then return _lshift(a or 0, n) else return _rshift(a or 0, -n) end
@@ -165,7 +171,6 @@ end
 
 _pending_props = {}
 _finish_object = nil  -- 後で定義する (オブジェクトのプロパティを適用する)
-_apply_source_fixes = nil  -- 後で定義する (原作ソースのバグの補正)
 
 -- 未評価の宣言を評価する。オブジェクトは、先に名前を登録してからプロパティを
 -- 評価する (プロパティから参照された別のオブジェクトは、その場で初期化される)。
@@ -174,9 +179,6 @@ function _resolve(name)
     local fn = _pending[name]
     _pending[name] = nil
     local val = fn()
-    if not _decl_is_object[name] and _apply_source_fixes ~= nil then
-        val = _apply_source_fixes(name, val)
-    end
     rawset(ZG, name, val)
     if type(val) == "table" and val._is_object and _finish_object ~= nil then
         _finish_object(val)

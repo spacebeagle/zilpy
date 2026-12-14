@@ -85,6 +85,9 @@ class MacroRegistry:
     overrides: set[str] = field(default_factory=set)
     function_calls: Counter[str] = field(default_factory=Counter)  # 関数を呼んだ呼び出しの数
     expanded_reasons: Counter[tuple[str, str]] = field(default_factory=Counter)  # 展開した理由
+    # <DEFINE20 NAME ...> の名前 (大文字)。MDL でだけ使うコンパイル時の関数なので、ルーチンに
+    # 変換しない (MDL-ZIL のファイルでは、ふつうの DEFINE はルーチン。Bureaucracy の DIR-ENTRY)
+    compile_time_defines: set[str] = field(default_factory=set)
     _finalized: bool = False
 
     # -------------------------------------------------- 走査
@@ -117,6 +120,9 @@ class MacroRegistry:
                 _count_calls(node, self.written_calls, self.written_arities)
             if name == "SETG" and len(items) == 2:
                 self._record_setg(items[0].text, items[1])
+            if name == "CONSTANT" and len(items) == 2:
+                # 評価器が数の要る場所で値を使う (MSETG の定数。<+ ,FIELD-DATA-OFFSET 3> など)
+                self.evaluator.constant_forms[items[0].text.upper()] = items[1]
 
     def _record_setg(self, name: str, value: ZNode) -> None:
         """トップレベルの SETG を、評価器のコンパイル時のグローバルとして覚える。

@@ -60,11 +60,26 @@ function ZG.BSET_p(obj, ...)
     return false
 end
 
+-- 1 文字 (1 キー) の入力を待つ。入力は行で読む (ZilRuntime.py の INPUT と同じ)。
+-- 空行は改行 (13)、1 文字の行はその文字、2 文字以上の行は 1 文字ずつ返して最後に改行 (13)。
+-- 新しい行を読む前に、上のウィンドウに書かれた内容を表示する
 function ZG.INPUT()
+    if #_pending_keys > 0 then
+        return table.remove(_pending_keys, 1)
+    end
+    show_upper_screen()
     io.flush()
     local line = _io_input and _io_input() or io.read("*l")
     if line == nil then ZG.QUIT() end
-    return (#line > 0) and line:byte(1) or 13
+    line = line:gsub("\r$", "")  -- 標準入力がバイナリモードのとき (Windows) の行末の CR は、キーにしない
+    if #line == 0 then return 13 end
+    if #line > 1 then
+        local keys = {}
+        for i = 2, #line do keys[#keys + 1] = line:byte(i) end
+        keys[#keys + 1] = 13
+        _pending_keys = keys
+    end
+    return line:byte(1)
 end
 
 function ZG.RANDOM(n)
@@ -98,7 +113,12 @@ function ZG.ASCII(v)
     if type(v) == "number" then return string.char(v) end
     return 0
 end
-function ZG.NTH(seq, idx) return seq[idx] end
+function ZG.NTH(seq, idx)
+    -- テーブルなら idx - 1 をバイト位置として読む (MDL で ZIL を動かすときの表の読み方。
+    -- 例: Suspect の <NTH!- .GT <+ 1 <* ,GOAL-FUNCTION 2>>> は <GET .GT ,GOAL-FUNCTION> と同じ)
+    if is_table(seq) then return ZG.GETB(seq, idx - 1) end
+    return seq[idx]
+end
 function ZG.LENGTH(seq) return type(seq) == "table" and #seq or (type(seq) == "string" and #seq or 0) end
 function ZG.EMPTY_p(seq) return ZG.LENGTH(seq) == 0 end
 function ZG.STRING(...)

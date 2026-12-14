@@ -14,6 +14,7 @@ import contextlib as _contextlib
 import contextvars as _contextvars
 import dataclasses as _dataclasses
 import io as _io
+import json as _json
 import keyword as _keyword
 import os as _os
 import pickle as _pickle
@@ -171,6 +172,10 @@ class Word(str):
         _finalize_vocabulary()
         ps_byte, value1_byte = _word_layout()
         valued = [bit for bit in _VALUE_PARTS if bit in self.parts]
+        if len(valued) > 2 and PS_ADJECTIVE in valued:
+            # 値の欄は 2 つしかない。ZILCH は形容詞の値を落とす
+            # (Bureaucracy の b.z4 の "up" は前置詞と方向、"back" は前置詞と動詞)
+            valued.remove(PS_ADJECTIVE)
         if index == ps_byte:
             bits = sum(self.parts)
             return bits | (_FIRST_PART_CODE[valued[0]] if valued else 0)
@@ -212,6 +217,47 @@ def WORD(text: str) -> Word:
     return _word(text)
 
 
+def _zildict_path() -> _Path:
+    """実行中のゲームと同じディレクトリにある zildict.json のパスを返す。"""
+    return _Path(__file__).resolve().parent.parent / "zildict.json"
+
+
+def _load_zildict() -> None:
+    """zildict.json が存在すれば読み込み、辞書登録済みの語 (code_literal 等) を登録する。
+
+    品詞ビット (word.parts) は付与しない。significant_chars が未確定の段階で
+    先に呼ばれた場合でも、確定後に切り詰め長が変われば再登録する。
+    """
+    d = get_context().dictionary
+    sig = _significant_chars()
+    if d.zildict_raw_words is None:
+        path = _zildict_path()
+        if not path.is_file():
+            d.zildict_raw_words = ()
+            d.zildict_loaded_chars = sig
+            return
+        try:
+            data = _json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            d.zildict_raw_words = ()
+            d.zildict_loaded_chars = sig
+            return
+        words_map = data.get("words") if isinstance(data, dict) else None
+        if isinstance(words_map, dict):
+            d.zildict_raw_words = tuple(str(w) for w in words_map.keys())
+        else:
+            d.zildict_raw_words = ()
+    if d.zildict_loaded_chars == sig:
+        return
+    d.zildict_loaded_chars = sig
+    for raw in d.zildict_raw_words:
+        key = raw[:sig].lower()
+        if not key:
+            continue
+        d.registered_words.add(key)
+        _word(key)
+
+
 def _lookup_word(text: str) -> Word | int:
     """入力された単語を辞書から探す。
 
@@ -222,8 +268,12 @@ def _lookup_word(text: str) -> Word | int:
         辞書の単語。見つからない場合は 0。
     """
     _finalize_vocabulary()
-    word = get_context().dictionary.words.get(text[:_significant_chars()].lower())
-    return word if word is not None and word.parts else 0
+    d = get_context().dictionary
+    key = text[:_significant_chars()].lower()
+    word = d.words.get(key)
+    if word is not None and (word.parts or key in d.registered_words):
+        return word
+    return 0
 
 
 # SYNTAX の位置指定 (HELD など) と、parser で定義された定数の対応
@@ -307,6 +357,7 @@ def _finalize_vocabulary() -> None:
     d = ctx.dictionary
     acts = ctx.actions
     if d.vocabulary_ready:
+        _load_zildict()
         return
     d.vocabulary_ready = True
     d.verb_names.clear()
@@ -345,11 +396,43 @@ def _finalize_vocabulary() -> None:
         _word(key).parts[PS_DIRECTION] = Direction(name.upper())
     for text in d.buzz_words:
         _word(text).parts.setdefault(PS_BUZZ_WORD, 0)
+    acts.syntax_actions.clear()
     for syntax in d.syntaxes:
         _verb, _preps, _finds, _locs, action, preaction, _count = _syntax_slots(syntax)
-        action_id = acts.action_id(action)
-        if preaction:
+        name = _syntax_action_name(syntax, action)
+        acts.syntax_actions.append(name)
+        action_id = acts.action_id(name)
+        if isinstance(preaction, str) and preaction:
             acts.preaction_names[action_id] = preaction
+    _load_zildict()
+
+
+def _syntax_action_name(syntax: tuple[Any, ...], routine: Any) -> str:
+    """構文のアクションの名前 (V?NAME の番号を決める名前) を返す。
+
+    `= ルーチン 事前アクション 名前` と 3 番目の要素があれば `V-名前` で、呼ぶルーチンは
+    ActionRegistry.action_routines に記録する (ZILCH と同じ。Lurking Horror の
+    `= V-WASTE-OF-TIME <> COUNT` は V?COUNT の番号で V-WASTE-OF-TIME を呼ぶ)。
+    同じ名前が別のルーチンにもう使われていれば、ルーチンの名前を使う (Plundered Hearts の
+    `= MORE-SPECIFIC <> USE` と `= WASTES <> USE`。どちらの構文も宣言どおりのルーチンを呼ぶ)。
+
+    Args:
+        syntax: SYNTAX の引数。
+        routine: アクションのルーチンの名前 (`=` の直後)。
+
+    Returns:
+        アクションの名前。
+    """
+    routine = str(routine)
+    right = syntax[syntax.index("=") + 1 :] if "=" in syntax else ()
+    if len(right) < 3 or not isinstance(right[2], str) or not right[2]:
+        return routine
+    acts = get_context().actions
+    name = "V-" + right[2]
+    if acts.action_routines.get(name, routine) != routine:
+        return routine
+    acts.action_routines[name] = routine
+    return name
 
 
 def _adjective_id(text: str) -> int:
@@ -421,6 +504,7 @@ def VOC(text: Any, part: Any = None) -> Word:
         word.parts.setdefault(PS_OBJECT, 0)
     elif kind == "BUZZ":
         word.parts.setdefault(PS_BUZZ_WORD, 0)
+    get_context().dictionary.registered_words.add(key[:_significant_chars()].lower())
     _invalidate_vocabulary()
     return word
 
@@ -521,8 +605,11 @@ def _build_verbs() -> Table:
     _finalize_vocabulary()
     d = get_context().dictionary
     per_verb: list[list[tuple[int, list[Any]]]] = [[] for _ in d.verb_names]
-    for syntax in d.syntaxes:
+    actions = get_context().actions.syntax_actions
+    for position, syntax in enumerate(d.syntaxes):
         verb, preps, finds, locs, action, _pre, count = _syntax_slots(syntax)
+        if position < len(actions):
+            action = actions[position]
         index = d.verb_index[verb[:_significant_chars()].lower()]
         entry = [
             min(count, 2),
@@ -578,9 +665,11 @@ def _action_routines(names: dict[int, str] | list[str]) -> Table:
     ctx = get_context()
     items = names.items() if isinstance(names, dict) else enumerate(names)
     routines = [0] * len(ctx.actions.action_names)
+    # ACTIONS では、名前を変えたアクション (V-POUR) は宣言されたルーチン (WASTES) を呼ぶ
+    renamed = ctx.actions.action_routines if isinstance(names, list) else {}
     for number, name in items:
         if name:
-            routines[number] = getattr(ctx, _identifier(name), 0)
+            routines[number] = getattr(ctx, _identifier(renamed.get(name, name)), 0)
     return Table.of(routines)
 
 
@@ -671,6 +760,10 @@ def READ(inbuf: Table, lexv: Table) -> bool:
     inbuf_keys = [k for k, v in ctx.__dict__.items() if v is inbuf]
     lexv_keys = [k for k, v in ctx.__dict__.items() if v is lexv]
     _sys.stdout.flush()
+    # 行入力の前に上のウィンドウに書かれたもの (毎ターンのステータス表示) は表示しない。
+    # 1 文字入力 (INPUT) 用に打ち込んだキーの残りも捨てる
+    ctx.io.upper_dirty = False
+    ctx.io.pending_keys = []
     input_hook = ctx.io.input_hook
     try:
         line = (input_hook() if input_hook is not None else input()).lower()

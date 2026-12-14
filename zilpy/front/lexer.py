@@ -16,15 +16,20 @@ class Lexer:
     }
     ESCAPES: dict[str, str] = {"n": "\n", "t": "\t", '"': '"', "\\": "\\"}
 
-    def __init__(self, reader: CharReader, comment: str = ";") -> None:
+    def __init__(self, reader: CharReader, comment: str = ";", crlf_char: str = "|") -> None:
         """Lexer を初期化する。
 
         Args:
             reader: 文字の読み出し元。
             comment: コメント開始文字 (シンボルの終端として扱う)。
+            crlf_char: 文字列の中で改行を表す文字 (CRLF-CHARACTER)。
         """
         self.r: CharReader = reader
         self.comment: str = comment
+        # <SETG CRLF-CHARACTER !\~> を読むと変わる (Hollywood Hijinx は `~` を改行にし、
+        # `|` を迷路の絵の文字として使う)。続けて読むファイルにも引き継ぐため、呼び出し側が読み出す
+        self.crlf_char: str = crlf_char
+        self._last_symbols: list[str] = []
 
     def _span_from(self, start_i: int, start_line: int, start_col: int) -> Span:
         """開始位置から現在位置までの Span を生成する。
@@ -83,6 +88,13 @@ class Lexer:
         else:
             token_type = "SYMBOL"
             text = self._read_symbol()
+            if (
+                len(text) == 2
+                and text[0] == "\\"
+                and [t.upper() for t in self._last_symbols] == ["SETG", "CRLF-CHARACTER"]
+            ):
+                self.crlf_char = text[1]
+            self._last_symbols = (self._last_symbols + [text])[-2:]
 
         span = self._span_from(start_i, start_line, start_col)
         return Token(token_type, text, span)
@@ -121,7 +133,7 @@ class Lexer:
                         f"Bad escape at {self.r.line}:{self.r.col}"
                     )
                 buf.append(self.ESCAPES.get(nxt, nxt))
-            elif c == "|":
+            elif c == self.crlf_char:
                 buf.append("\n")
                 # `|` の直後のソース上の改行は、`|` の改行と重ねない
                 if self.r.peek() == "\r":

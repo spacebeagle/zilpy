@@ -27,6 +27,62 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 
+def _build_dem_context(ctx: Any, routine_name: str) -> str:
+    """DecisionModel 向けに現在の部屋・主体・直近出力をまとめる。"""
+    here = getattr(ctx, "HERE", None)
+    winner = getattr(ctx, "WINNER", None)
+    prsa = getattr(ctx, "PRSA", None)
+    prso = getattr(ctx, "PRSO", None)
+    parts = [f"Routine: {routine_name}"]
+    if here:
+        parts.append(f"Room: {getattr(here, 'desc', '') or getattr(here, 'name', here)}")
+    if winner:
+        parts.append(f"Actor: {getattr(winner, 'desc', '') or getattr(winner, 'name', winner)}")
+    if prsa:
+        parts.append(f"Action: {prsa} {getattr(prso, 'name', prso) if prso else ''}".strip())
+    recent = ctx.io.recent_output.strip()
+    if recent:
+        parts.append(f"Recent output:\n{recent}")
+    return "\n".join(parts)
+
+
+def _dem_random(limit: int, ctx: Any, hook: Any) -> int | None:
+    """decision_hook 有効時のみ PICK_ONE / ZPROB の乱数判定を DecisionModel に委ねる。"""
+    try:
+        frame = _sys._getframe(2)
+        caller = frame.f_code.co_name
+
+        # 1) PICK_ONE / RANDOM_ELEMENT: 文字列候補テーブルから文脈に合う1つを選ぶ
+        if caller in ("PICK_ONE", "RANDOM_ELEMENT"):
+            table = frame.f_locals.get("RFROB") if caller == "PICK_ONE" else frame.f_locals.get("FROB")
+            if table is not None:
+                from .tables import GET
+                candidates = [GET(table, i) for i in range(1, limit + 1)]
+                if len(candidates) >= 2 and all(isinstance(c, str) and c for c in candidates):
+                    unique = list(dict.fromkeys(candidates[:64]))
+                    if len(unique) >= 2:
+                        outer = frame.f_back.f_code.co_name if frame.f_back else caller
+                        dem_ctx = _build_dem_context(ctx, outer)
+                        picked = hook.decide_choice(dem_ctx, {c: 1.0 for c in unique})
+                        return candidates.index(picked) + 1
+
+        # 2) ZPROB(BASE): デーモン / キャラアクション内の確率判定を eval_fuzzy で補正する
+        if caller == "ZPROB" and frame.f_back is not None:
+            outer = frame.f_back.f_code.co_name
+            base = frame.f_locals.get("BASE")
+            if isinstance(base, (int, float)) and (
+                outer.startswith("I_") or outer.endswith("_F") or getattr(ctx, "WINNER", None) != getattr(ctx, "PLAYER", None)
+            ):
+                prior = max(0.0, min(1.0, float(base) / float(limit)))
+                dem_ctx = _build_dem_context(ctx, outer)
+                pred = f"event_or_npc_action_triggers_in_{outer}"
+                prob = hook.eval_fuzzy(dem_ctx, {pred: prior}).get(pred, prior)
+                return 1 if ctx.random.random() < prob else limit
+    except Exception:
+        return None
+    return None
+
+
 def RANDOM(limit: int) -> int:
     """1 から limit までの乱数を返す。limit が負なら乱数の種を設定する。
 
@@ -36,10 +92,16 @@ def RANDOM(limit: int) -> int:
     Returns:
         乱数。種を設定した場合は 0。
     """
-    rng = get_context().random
+    ctx = get_context()
+    rng = ctx.random
     if limit <= 0:
         rng.seed(-limit or None)
         return 0
+    hook = ctx.io.decision_hook
+    if hook is not None and limit > 1:
+        chosen = _dem_random(limit, ctx, hook)
+        if chosen is not None:
+            return chosen
     return rng.randint(1, limit)
 
 
@@ -72,18 +134,31 @@ def BTST(value: int, mask: int) -> bool:
 
 
 
-def INTBL_p(value: Any, table: Any, count: int) -> bool:
-    """テーブルの先頭 count 個のワードに value があるかを調べる。
+def INTBL_p(value: Any, table: Any, count: int, form: int | None = None) -> Any:
+    """テーブルの先頭 count 個の要素に value があるかを調べる。
 
     Args:
         value: 探す値。
         table: 探すテーブル。
-        count: 調べるワード数。
+        count: 調べる要素の数。
+        form: 要素の形 (省略時はワード)。最上位ビットが立てばワード、下位 7 ビットが要素のバイト数。
 
     Returns:
-        あれば True。
+        見つけた要素を指すテーブルの参照 (真)。なければ False。
     """
-    return any(GET(table, i) == value for i in range(count))
+    # Z-machine の scan_table と同じく、見つけた要素の位置 (テーブルの途中を指す参照) を返す。
+    # Bureaucracy の SETUP-SIGNS-AND-DESK は、その位置から <ZBACK .TT 4> で戻って読む
+    # (runtime/lua の ZG.INTBL_p と同じ。form は第 4 引数: 最上位ビットが立てばワード、下位 7 ビットが要素の大きさ)
+    if not isinstance(table, Table):
+        return any(GET(table, i) == value for i in range(count))
+    is_byte = form is not None and (form & 0x80) == 0
+    step = (form & 0x7F) if form is not None else 2
+    for i in range(count or 0):
+        cur = REST(table, i * step)
+        item = GETB(cur, 0) if is_byte else GET(cur, 0)
+        if item == value:
+            return cur
+    return False
 
 
 def SOUND(*_args: Any) -> bool:
@@ -132,4 +207,7 @@ from .context import (  # noqa: E402  (呼ぶときにだけ要る名前。循�
 )
 from .tables import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
     GET,
+    GETB,
+    REST,
+    Table,
 )

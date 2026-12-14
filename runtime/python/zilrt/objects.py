@@ -123,7 +123,10 @@ def _init_object(obj: ZObject, props: dict[str, Any]) -> None:
         parent = obj.pop("IN")
     ctx = get_context()
     for name in ctx.dictionary.direction_names:
-        if name in obj:
+        # 出口の書き方 (文字列か組) だけを出口のテーブルにする。整数などはふつうのプロパティ
+        # として残す (例: Cutthroats は品物の値段を (NORTH 1) に入れて GETP で読む。
+        # ZilRuntime.lua の _encode_exit が nil を返すときと同じ)
+        if name in obj and isinstance(obj[name], (str, tuple)):
             obj[name] = _encode_exit(obj[name])
     if isinstance(parent, ZObject):
         MOVE(obj, parent)
@@ -405,15 +408,18 @@ def GETPT(obj: ZObject, prop: str) -> "Table | bool":
     return value
 
 
-def PTSIZE(table: "Table") -> int:
+def PTSIZE(table: "Table | bool") -> int:
     """プロパティテーブルのバイト数を返す。
 
     Args:
         table: GETPT で得たテーブル。
 
     Returns:
-        バイト数。
+        バイト数。table がテーブルでない場合 (GETPT がプロパティのない物体に
+        False を返した場合) は 0 (ZilRuntime.lua の PTSIZE と同じ)。
     """
+    if not isinstance(table, Table):
+        return 0
     return table.size()
 
 

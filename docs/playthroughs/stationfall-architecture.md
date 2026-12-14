@@ -3,7 +3,7 @@
 ZilPy が Infocom の SF アドベンチャー *Stationfall* (1987, Steve Meretzky) の ZIL ソース (`stationfall/`、開発コード `S6`) から生成した Python 版 (`out/stationfall/`) を、静的構成要素・1987 年世代パーサーと可変時間クロック (`C-ELAPSED`)・`ROBOT-EVILNESS` による機械暴走エスカレーション・物理/資源シミュレーション・クリアを阻む因果的障壁・一等中尉視点のギャップ・そして相棒 Floyd を自らの手で撃つ SF 悲劇ドラマの観点から詳細に解説します。
 
 - **ネタバレ注意:** 仕掛けの解き方、不可逆なソフトロック条件、ステーション全滅の真相、最終決戦とエンディングまで記載しています。
-- **解析手順の再現性:** 本ドキュメントの作成に用いた 5 ステージ解析計画は、プロジェクトルートの [GameArchitecture.md](file:///D:/ZilPy_Develop/GameArchitecture.md)（および基礎棚卸し手順の [infocomGame.md](file:///D:/ZilPy_Develop/infocomGame.md)）にまとめています。
+- **解析手順の再現性:** 本ドキュメントの作成に用いた 5 ステージ解析計画は、プロジェクトルートの `GameArchitecture.md`（および基礎棚卸し手順の `infocomGame.md`）にまとめています。
 - **元の ZIL の位置:** `misc.zil:187` のように記載します。生成コードの各定義直前の `# zil:` 注記および `out/stationfall/zilmap.json` から対応を引けます。
 
 ---

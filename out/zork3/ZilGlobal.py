@@ -553,9 +553,8 @@ ZG.state._declare('DUMMY', lambda: LTABLE(0, 'Look around.', 'Too late for that.
 # zil: 3actions.zil:41  <GLOBAL SWORD-STATE>
 ZG.state._declare('SWORD_STATE', lambda: 0)
 
-# 注意: YUKS は gverbs で別の値で宣言済み (後の宣言が使われる。前の値: LTABLE(0, 'A valiant attempt.', "You can't be serious.", 'An interesting idea...)
 # zil: 3actions.zil:52  <GLOBAL YUKS>
-ZG.state._declare('YUKS', lambda: LTABLE('A valiant attempt.', "You can't be serious.", 'An interesting idea...', 'What a concept!'))
+ZG.state._declare('YUKS', lambda: LTABLE(0, 'A valiant attempt.', "You can't be serious.", 'An interesting idea...', 'What a concept!'))
 
 # zil: 3actions.zil:80  <GLOBAL LAMP-TABLE>
 ZG.state._declare('LAMP_TABLE', lambda: TABLE(300, 'The lamp appears a bit dimmer.', 100, 'The lamp is definitely dimmer now.', 50, 'The lamp is nearly out.', 0))

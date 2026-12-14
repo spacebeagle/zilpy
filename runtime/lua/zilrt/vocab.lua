@@ -37,6 +37,9 @@ function ZG.VOC(word, kind)
     elseif k == "BUZZ" then
         if w.parts[PS_BUZZ_WORD] == nil then w.parts[PS_BUZZ_WORD] = 0 end
     end
+    -- 品詞なしの <VOC "THERE'S" <>> も辞書の単語として READ が認める
+    -- (ZilRuntime.py の registered_words と同じ。Bureaucracy の合言葉)
+    w.registered = true
     _vocab_ready = false
     return w
 end

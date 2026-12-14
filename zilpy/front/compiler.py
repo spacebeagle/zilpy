@@ -10,18 +10,23 @@ from zilpy.front.nodes import ZExp, ZList, ZNode, ZString, ZSymbol
 from zilpy.front.parser import Parser
 
 
-def parse_source(text: str, comment_char: str = ";") -> list[ZNode]:
+def parse_source(text: str, comment_char: str = ";", crlf: list[str] | None = None) -> list[ZNode]:
     """ZIL のソースの文字列を AST にする (ZilCompiler.read_zil_file の中身)。
 
     Args:
         text: ZIL のソース。
         comment_char: コメント開始文字。
+        crlf: 改行を表す文字 (CRLF-CHARACTER) を 1 つ入れたリスト。読み終えたときの
+            文字に書き換える (INSERT-FILE で続けて読むファイルに引き継ぐため)。
 
     Returns:
         トップレベルノードのリスト。
     """
-    lexer = Lexer(CharReader(text), comment_char)
-    return expand_load_macros(Parser(lexer).parse_all())
+    lexer = Lexer(CharReader(text), comment_char, crlf[0] if crlf else "|")
+    nodes = Parser(lexer).parse_all()
+    if crlf:
+        crlf[0] = lexer.crlf_char
+    return expand_load_macros(nodes)
 
 
 class ZilCompiler:
@@ -37,13 +42,14 @@ class ZilCompiler:
         self.source: str = ""  # read_zil_file で読んだソースの文字列
 
     def read_zil_file(
-        self, encoding: str = "utf-8", comment_char: str = ";"
+        self, encoding: str = "utf-8", comment_char: str = ";", crlf: list[str] | None = None
     ) -> list[ZNode]:
         """ZIL ファイルを読み込み、AST に変換する。
 
         Args:
             encoding: ファイルの文字エンコーディング。
             comment_char: コメント開始文字。
+            crlf: 改行を表す文字を入れたリスト (parse_source を参照)。
 
         Returns:
             トップレベルノードのリスト。
@@ -55,7 +61,7 @@ class ZilCompiler:
         text = Path(self.path).read_text(encoding=encoding, errors="replace")
         # ソースの文字列は、マクロの定義の原文をコメントにして残すのに使う (Span で切り出す)
         self.source: str = text
-        return parse_source(text, comment_char)
+        return parse_source(text, comment_char, crlf)
 
     def print_ast(self, node: ZNode | list[ZNode], indent: int = 0) -> None:
         """AST を見やすく表示する (単一ノードでもリストでも対応)。

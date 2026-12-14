@@ -69,7 +69,7 @@ def INFESTED_p(R):
 'old ACTIONS.ZIL'
 
 # zil: 3actions.zil:52  <GLOBAL YUKS>
-# GLOBAL (state) YUKS = LTABLE('A valiant attempt.', "You can't be serious.", 'An interesting idea...', 'What a concept!')  ->  ZilGlobal.py
+# GLOBAL (state) YUKS = LTABLE(0, 'A valiant attempt.', "You can't be serious.", 'An interesting idea...', 'What a concept!')  ->  ZilGlobal.py
 
 # zil: 3actions.zil:59  <ROUTINE FIND-WEAPON (O "AUX" W)>
 @ZG.routine('FIND-WEAPON')

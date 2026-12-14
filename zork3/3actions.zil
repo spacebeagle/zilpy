@@ -50,7 +50,7 @@
 "old ACTIONS.ZIL"
 
 <GLOBAL YUKS
-	<LTABLE
+	<LTABLE 0
 	 "A valiant attempt."
 	 "You can't be serious."
 	 "An interesting idea..."

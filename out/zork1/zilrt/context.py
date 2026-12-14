@@ -83,8 +83,22 @@ class IOState:
     last_save_paths: dict[str, _Path] = _dataclasses.field(default_factory=dict)
     capture: tuple[Any, list[str]] | None = None
     upper_window: bool = False
+    # 上のウィンドウの画面 (行番号 -> 文字の並び。1 始まり) とカーソル (行, 桁)。
+    # 1 文字入力 (INPUT) を待つときに、前の行入力のあとに書かれた内容を表示する (screen.py)
+    upper_screen: dict[int, list[str]] = _dataclasses.field(default_factory=dict)
+    upper_cursor: tuple[int, int] = (1, 1)
+    upper_dirty: bool = False
+    # INPUT で読んだ行のうち、まだ返していないキー (1 行に打った複数のキー)
+    pending_keys: list[int] = _dataclasses.field(default_factory=list)
     # 通常の起動で RESTART したときに戻る、開始時の状態 (GameContext._link が保存する)
     initial_snapshot: bytes | None = None
+    # DecisionModel (d1-2B 等) 用の任意フック (None なら通常プレイと完全に同一)
+    decision_hook: Any | None = None
+    recent_output: str = ""
+    # 構造付き出力フック (zilrt.io.OutputSegment を受け取る)。None なら通常の出力と完全に同一
+    segment_hook: Callable[[Any], None] | None = None
+    # TELL の書式指定子 (D・A・N・C) の処理中であることを表す枠のスタック (kind, value, source)
+    segment_slots: list[tuple[str, Any, Any]] = _dataclasses.field(default_factory=list)
 
 
 def set_io(
@@ -93,6 +107,8 @@ def set_io(
     *,
     embedded: bool = False,
     save_file: str | _Path | None = None,
+    decision_hook: Any | None = None,
+    segment_hook: Callable[[Any], None] | None = None,
 ) -> None:
     """現在のゲームコンテキストの入出力を差し替える。
 
@@ -103,12 +119,19 @@ def set_io(
         input_line: コマンドを 1 行返す関数。EOFError を投げると QUIT と同じになる。
         embedded: True なら RESTART で ZilRestart を投げる。
         save_file: SAVE / RESTORE で使うファイルのパス。
+        decision_hook: 任意の SemanticDecisionHook (None なら AI 未使用)。
+        segment_hook: 出力を構造付きの断片 (zilrt.io.OutputSegment) で受け取る関数。
+            output (または標準出力) への出力はそのまま行い、それに加えて呼ぶ。
+            翻訳キーや応答の分類 (どの ZIL ルーチンの出力か) に使う。
     """
     io_state = get_context().io
     io_state.output_hook = output
     io_state.input_hook = input_line
     io_state.embedded = embedded
     io_state.save_file = _Path(save_file) if save_file is not None else None
+    io_state.decision_hook = decision_hook
+    io_state.segment_hook = segment_hook
+    io_state.segment_slots = []
 
 
 class _ScopeView:
@@ -163,7 +186,6 @@ class WorldState:
         self.property_defaults: dict[str, Any] = {}
         self._header: "Table | None" = None
         self.game_info: dict[str, Any] = {}
-        self.applied_source_fixes: list[str] = []
 
     @property
     def header(self) -> "Table":
@@ -195,6 +217,10 @@ class Dictionary:
         self.adjective_ids: dict[str, int] = {}
         self.vocabulary_ready: bool = False
         self.significant_cache: int | None = None
+        # zildict.json や品詞なし VOC で辞書登録された語 (品詞ビットが 0 でも READ で受理する)
+        self.registered_words: set[str] = set()
+        self.zildict_raw_words: tuple[str, ...] | None = None
+        self.zildict_loaded_chars: int | None = None
         # PSEUDO が作る THINGS の表の形。ゲームが <DEFINE PSEUDO> を持てば
         # (名詞, 形容詞, ルーチン) の 3 つ組 (Spellbreaker)、なければ (形容詞, 名詞) の組
         # (Lurking Horror のパーサーが読む形)
@@ -244,6 +270,11 @@ class ActionRegistry:
         self.action_names: list[str] = [""]  # 0 は動詞なし
         self.action_ids: dict[str, int] = {}
         self.preaction_names: dict[int, str] = {}
+        # アクションの名前 -> 呼ぶルーチンの名前。SYNTAX の `= ルーチン 事前アクション 名前` で
+        # 名前を変えたものだけ (例: Plundered Hearts の `= WASTES PRE-POUR POUR` は V-POUR -> WASTES)
+        self.action_routines: dict[str, str] = {}
+        # 宣言された構文ごとのアクションの名前 (DictionaryState.syntaxes と同じ順)
+        self.syntax_actions: list[str] = []
 
     def register(self, func: Callable[..., Any]) -> Callable[..., Any]:
         """ROUTINE を関数名で登録するデコレータ (ZIL の名前を記録しない、前からの形)。"""
@@ -398,7 +429,6 @@ class GameContext:
         finally:
             self._resolving.discard(name)
         del pending[name]
-        value = _apply_source_fixes(name, value)
         self.__dict__[name] = value
         return value
 
@@ -459,9 +489,6 @@ from .objects import (  # noqa: E402  (呼ぶときにだけ要る名前。循�
 )
 from .saves import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
     snapshot_state,
-)
-from .source_fixes import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
-    _apply_source_fixes,
 )
 from .tables import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
     _make_header,

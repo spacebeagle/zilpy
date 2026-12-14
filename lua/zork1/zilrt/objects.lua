@@ -28,6 +28,11 @@ _next_adj_id = 1
 _action_names = { "" }
 _action_ids = {}
 _preaction_names = {}
+-- アクションの名前 -> 呼ぶルーチンの名前。SYNTAX の `= ルーチン 事前アクション 名前` で名前を
+-- 変えたものだけ (ZilRuntime.py の ActionRegistry.action_routines と同じ)
+_action_routines = {}
+-- 宣言された構文ごとのアクションの名前 (_syntax_entries と同じ順)
+_syntax_actions = {}
 
 PS_OBJECT = 128
 PS_VERB = 64
@@ -67,13 +72,23 @@ WordMT.__eq = function(a, b)
 end
 WordMT.__tostring = function(w) return w.text end
 
+local function _valued_count(parts)
+    local n = 0
+    for _, bit in ipairs(_VALUE_PARTS) do
+        if parts[bit] ~= nil then n = n + 1 end
+    end
+    return n
+end
+
 function WordMT:getb(index)
     _finalize_vocabulary()
     local ps_byte = tonumber(rawget(ZG, "P_PSOFF")) or 4
     local val1_byte = tonumber(rawget(ZG, "P_P1OFF")) or 5
     local valued = {}
     for _, bit in ipairs(_VALUE_PARTS) do
-        if self.parts[bit] ~= nil then
+        -- 値の欄は 2 つしかない。ZILCH は形容詞の値を落とす (Python 版の Word.getb と同じ)
+        if self.parts[bit] ~= nil and not (bit == PS_ADJECTIVE and self.parts[PS_ADJECTIVE] ~= nil
+                and _valued_count(self.parts) > 2) then
             valued[#valued + 1] = bit
         end
     end
@@ -231,13 +246,34 @@ _finalize_vocabulary = function()
         local w = _word(bw)
         if w.parts[PS_BUZZ_WORD] == nil then w.parts[PS_BUZZ_WORD] = 0 end
     end
-    for _, syntax in ipairs(_syntax_entries) do
+    _syntax_actions = {}
+    for i, syntax in ipairs(_syntax_entries) do
         local _, _, _, _, action, preaction = _syntax_slots(syntax)
-        local aid = _action_id(action)
-        if preaction ~= "" then
+        local name = _syntax_action_name(syntax, action)
+        _syntax_actions[i] = name
+        local aid = _action_id(name)
+        if type(preaction) == "string" and preaction ~= "" then
             _preaction_names[aid] = preaction
         end
     end
+end
+
+-- 構文のアクションの名前 (V?NAME の番号を決める名前)。ZilRuntime.py の _syntax_action_name と同じ:
+-- `= ルーチン 事前アクション 名前` なら `V-名前` で、呼ぶルーチンを _action_routines に記録する。
+-- 同じ名前が別のルーチンにもう使われていれば、ルーチンの名前を使う
+function _syntax_action_name(syntax, routine)
+    routine = tostring(routine)
+    local eq = nil
+    for i, p in ipairs(syntax) do
+        if p == "=" then eq = i; break end
+    end
+    local third = eq and syntax[eq + 3]
+    if type(third) ~= "string" or third == "" then return routine end
+    local name = "V-" .. third
+    local known = _action_routines[name]
+    if known ~= nil and known ~= routine then return routine end
+    _action_routines[name] = routine
+    return name
 end
 
 _LOC_BITS = {
@@ -269,8 +305,9 @@ ZG._declare("VERBS", function()
     _finalize_vocabulary()
     local per_verb = {}
     for i = 1, #_verb_names do per_verb[i] = {} end
-    for _, syntax in ipairs(_syntax_entries) do
+    for position, syntax in ipairs(_syntax_entries) do
         local verb, preps, finds, locs, action, _, count = _syntax_slots(syntax)
+        action = _syntax_actions[position] or action
         local vidx = _verb_index[_norm_key(verb)] + 1
         local entry = {
             math.min(count, 2),
@@ -314,6 +351,8 @@ ZG._declare("ACTIONS", function()
     local routines = {}
     for i = 1, #_action_names do
         local name = _action_names[i]
+        -- 名前を変えたアクション (V-POUR) は、宣言されたルーチン (WASTES) を呼ぶ
+        name = _action_routines[name] or name
         routines[i] = (name ~= "" and ZG[to_ident(name)]) or 0
     end
     return build_table(routines, false, false)
@@ -450,8 +489,30 @@ function ZG.PROPDEF(name, default_val)
     _prop_defaults[tostring(name):upper()] = default_val
 end
 
+-- 物体でない値を物体の命令に渡したことを、命令ごとに初回だけ標準エラー出力に知らせる
+-- (ZilRuntime.py の _not_object と同じ文面。ゲームの出力には混ぜない)。値は物体 0 として扱う
+_warned_not_object = {}
+
+local function _py_repr(value)
+    if value == nil then return "None" end
+    if value == true then return "True" end
+    if value == false then return "False" end
+    if type(value) == "string" then return "'" .. value .. "'" end
+    if type(value) == "number" then return tostring(value) end
+    return "<" .. type(value) .. ">"
+end
+
+function not_object(value, op)
+    if is_object(value) then return false end
+    if not _warned_not_object[op] then
+        _warned_not_object[op] = true
+        io.stderr:write("ZilPy: " .. op .. " on a non-object " .. _py_repr(value) .. " (treated as object 0)\n")
+    end
+    return true
+end
+
 function ZG.REMOVE(obj)
-    if not is_object(obj) then return false end
+    if not_object(obj, "REMOVE") then return false end
     local p = obj.parent
     if is_object(p) then
         for i, c in ipairs(p.children) do
@@ -466,7 +527,7 @@ function ZG.REMOVE(obj)
 end
 
 function ZG.MOVE(obj, dest)
-    if not is_object(obj) then return false end
+    if not_object(obj, "MOVE") then return false end
     ZG.REMOVE(obj)
     if is_object(dest) then
         obj.parent = dest
@@ -486,12 +547,12 @@ function ZG.LOC(obj)
 end
 
 function ZG.FIRST_p(obj)
-    if not is_object(obj) then return false end
+    if not_object(obj, "FIRST?") then return false end
     return obj.children[1] or false
 end
 
 function ZG.NEXT_p(obj)
-    if not is_object(obj) or not is_object(obj.parent) then return false end
+    if not_object(obj, "NEXT?") or not is_object(obj.parent) then return false end
     local ch = obj.parent.children
     for i, c in ipairs(ch) do
         if c == obj then
@@ -502,13 +563,13 @@ function ZG.NEXT_p(obj)
 end
 
 function ZG.FSET(obj, flag)
-    if not is_object(obj) then return false end
+    if not_object(obj, "FSET") then return false end
     obj.flags[tostring(flag):upper()] = true
     return true
 end
 
 function ZG.FCLEAR(obj, flag)
-    if not is_object(obj) then return false end
+    if not_object(obj, "FCLEAR") then return false end
     obj.flags[tostring(flag):upper()] = nil
     return true
 end
@@ -519,18 +580,25 @@ function ZG.FSET_p(obj, flag)
 end
 
 function ZG.GETP(obj, prop)
-    if not is_object(obj) then return 0 end
+    if not_object(obj, "GETP") then return 0 end
     local k = tostring(prop):upper()
     if k == "DESC" then return obj.desc end
     local v = obj.props[k]
-    if v ~= nil then return v end
+    if v ~= nil then
+        -- 値が複数あるプロパティ (例: Hollywood Hijinx の (LDESC "..." CR)) は先頭の値。
+        -- Python 版の GETP (tuple なら value[0]) と同じ
+        if type(v) == "table" and not is_table(v) and not is_object(v) then
+            return v[1]
+        end
+        return v
+    end
     local d = _prop_defaults[k]
     if d ~= nil then return d end
     return 0
 end
 
 function ZG.PUTP(obj, prop, val)
-    if not is_object(obj) then return val end
+    if not_object(obj, "PUTP") then return val end
     local k = tostring(prop):upper()
     if k == "DESC" then
         obj.desc = tostring(val)
@@ -581,7 +649,7 @@ function _encode_exit(v)
 end
 
 function ZG.GETPT(obj, prop)
-    if not is_object(obj) then return false end
+    if not_object(obj, "GETPT") then return false end
     local k = tostring(prop):upper()
     local v = obj.props[k]
     if v == nil then return false end
