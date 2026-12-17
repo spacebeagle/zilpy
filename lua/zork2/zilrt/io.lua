@@ -248,8 +248,46 @@ function ZG.READ(inbuf, lexv)
     -- 1 文字入力 (INPUT) 用に打ち込んだキーの残りも捨てる (ZilRuntime.py の READ と同じ)
     _upper_dirty = false
     _pending_keys = {}
-    local line = _io_input and _io_input() or io.read("*l")
-    if line == nil then ZG.QUIT() end
+    local line = nil
+    if _consume_hot_load and _consume_hot_load() then
+        line = "look"
+    else
+        while true do
+            local raw = _io_input and _io_input() or io.read("*l")
+            if raw == nil then ZG.QUIT() end
+            local trimmed = raw:match("^%s*(.-)%s*$")
+            if not _embedded and trimmed:sub(1, 1) == "@" then
+                local cmd, arg_str = trimmed:match("^(%S+)%s*(.-)%s*$")
+                cmd = cmd and cmd:lower() or ""
+                local slot = (arg_str ~= "" and arg_str) or nil
+                if cmd == "@jsave" then
+                    local ok = ZG.SAVE_JSON(slot)
+                    io.write("[ZilRuntime] JSON save " .. (ok and "succeeded" or "failed") .. " (" .. (slot or "default") .. ").\n>")
+                    io.flush()
+                elseif cmd == "@jload" then
+                    if ZG.RESTORE_JSON(slot) then
+                        io.write("[ZilRuntime] JSON restore succeeded (" .. (slot or "default") .. ").\n")
+                        line = "look"
+                        break
+                    else
+                        io.write("[ZilRuntime] JSON restore failed (" .. (slot or "default") .. ").\n>")
+                        io.flush()
+                    end
+                elseif cmd == "@hotrestart" then
+                    if not ZG.HOT_RESTART(slot) then
+                        io.write("[ZilRuntime] Hot-restart failed (" .. (slot or "hotrestart") .. ").\n>")
+                        io.flush()
+                    end
+                else
+                    line = raw
+                    break
+                end
+            else
+                line = raw
+                break
+            end
+        end
+    end
     if inbuf_key and is_table(rawget(ZG, inbuf_key)) then inbuf = rawget(ZG, inbuf_key) end
     if lexv_key and is_table(rawget(ZG, lexv_key)) then lexv = rawget(ZG, lexv_key) end
     line = line:lower()

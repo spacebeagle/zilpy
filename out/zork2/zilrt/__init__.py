@@ -73,7 +73,10 @@ _RUNTIME = (
     "ZG", "GameContext", "ActionRegistry", "ConstStore", "StateStore", "ScratchStore", "WorldState",
     "Dictionary", "IOState", "ZObject", "ZilGlobals", "ZilError", "ZilQuit", "ZilRestart",
     "get_context", "set_context", "set_io", "snapshot_state", "restore_snapshot", "LIST_SAVES",
-    "SAVE_SUFFIX", "LEXV_ENTRY_SIZE", "MAX_PROPERTY_NUMBER", "RELEASE_NUMBER", "SERIAL_NUMBER",
+    "SAVE_JSON", "RESTORE_JSON", "LIST_JSON_SAVES", "HOT_RESTART",
+    "collect_json_state", "apply_json_state", "capture_json_baseline",
+    "SAVE_SUFFIX", "JSON_SAVE_SUFFIX", "JSON_SAVE_FORMAT",
+    "LEXV_ENTRY_SIZE", "MAX_PROPERTY_NUMBER", "RELEASE_NUMBER", "SERIAL_NUMBER",
     "SCREEN_WIDTH", "SCREEN_HEIGHT", "SEPARATOR_WORD_NAMES", "TABLE_FLAGS", "TABLE_OVERRUN_BYTES",
     "VOWELS", "WORD_SEPARATORS", "WORD_SIGNIFICANT_CHARS", "WORD_SIGNIFICANT_CHARS_V4",
 )

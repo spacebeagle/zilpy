@@ -182,12 +182,94 @@ if not game_dir then
     os.exit(1)
 end
 
-game_dir = game_dir:gsub("[/\\]+$", "")
-if not entry then
-    entry = game_dir:match("([^/\\]+)$")
+local is_windows = package.config:sub(1, 1) == "\\"
+local script_dir = (arg and arg[0] and arg[0]:match("^(.*)[/\\][^/\\]+$")) or "."
+if script_dir == "" then script_dir = "." end
+script_dir = script_dir:gsub("[/\\]+$", "")
+
+local function join_path(a, b)
+    if a == "." then return b end
+    return a .. "/" .. b
 end
 
-package.path = game_dir .. "/?.lua;" .. package.path
+local function path_basename(p)
+    return p:match("([^/\\]+)$") or p
+end
+
+local function file_exists(path)
+    local f = io.open(path, "r")
+    if f then f:close(); return true end
+    return false
+end
+
+local function list_subdirs(dir)
+    local res = empty_array()
+    local cmd
+    if is_windows then
+        cmd = 'cmd /c dir /b /ad "' .. dir:gsub("/", "\\") .. '" 2>nul'
+    else
+        cmd = 'ls -1 "' .. dir .. '" 2>/dev/null'
+    end
+    local p = io.popen(cmd, "r")
+    if p then
+        for line in p:lines() do
+            local name = line:match("^%s*(.-)%s*$")
+            if name ~= "" and name ~= "." and name ~= ".." then
+                res[#res + 1] = name
+            end
+        end
+        p:close()
+    end
+    table.sort(res)
+    return res
+end
+
+local function detect_entry(dir)
+    local default_name = path_basename(dir)
+    if file_exists(dir .. "/" .. default_name .. ".lua") then
+        return default_name
+    end
+    local cmd
+    if is_windows then
+        cmd = 'cmd /c dir /b "' .. dir:gsub("/", "\\") .. '\\*.lua" 2>nul'
+    else
+        cmd = 'ls -1 "' .. dir .. '"/*.lua 2>/dev/null'
+    end
+    local files = {}
+    local p = io.popen(cmd, "r")
+    if p then
+        for line in p:lines() do
+            local name = path_basename(line:match("^%s*(.-)%s*$"))
+            if name ~= "" and name ~= "ZilRuntime.lua" and name ~= "ZilGlobal.lua" then
+                files[#files + 1] = name
+            end
+        end
+        p:close()
+    end
+    table.sort(files)
+    for _, fname in ipairs(files) do
+        local f = io.open(dir .. "/" .. fname, "r")
+        if f then
+            local src = f:read("*a")
+            f:close()
+            if src:find("ZG._link()", 1, true) then
+                return fname:gsub("%.lua$", "")
+            end
+        end
+    end
+    return default_name
+end
+
+game_dir = game_dir:gsub("[/\\]+$", "")
+if not entry then
+    entry = detect_entry(game_dir)
+end
+
+local base_package_path = package.path
+local base_loaded = {}
+for k in pairs(package.loaded) do base_loaded[k] = true end
+
+package.path = game_dir .. "/?.lua;" .. base_package_path
 
 -- ----------------------------------------------------------------------
 -- ゲームセッション管理 (coroutine ベース)
@@ -205,6 +287,7 @@ local Session = {
     slots = {},
     undo_stack = {},
 }
+local cached_sessions = {}
 
 local function take_output()
     local s = table.concat(Session.output)
@@ -212,11 +295,15 @@ local function take_output()
     return s
 end
 
-ZG._set_io(
-    function(text) Session.output[#Session.output + 1] = text end,
-    function() return coroutine.yield() end,
-    true
-)
+local function bind_runtime_io()
+    ZG._set_io(
+        function(text) Session.output[#Session.output + 1] = text end,
+        function() return coroutine.yield() end,
+        true
+    )
+end
+
+bind_runtime_io()
 
 -- 実行時エラーの traceback の、ゲームのモジュールの行を、元の ZIL のルーチンと位置にする
 -- (refactor-plan.md Phase 6)。ゲームのルーチンは無名の関数として登録されているので、
@@ -419,6 +506,112 @@ function Session.list_states()
     return { slots = names, undo_history = hist }
 end
 
+function Session.list_games()
+    local lua_root = join_path(script_dir, "lua")
+    local lua_games = list_subdirs(lua_root)
+    local cached = empty_array()
+    for k in pairs(cached_sessions) do cached[#cached + 1] = k end
+    table.sort(cached)
+    return {
+        active_game = path_basename(game_dir),
+        active_dir = game_dir,
+        lua_dir = lua_games,
+        cached_sessions = cached,
+    }
+end
+
+local function copy_list(src)
+    local dst = {}
+    for idx, v in ipairs(src) do dst[idx] = v end
+    return dst
+end
+
+function Session.switch_game(target)
+    local trimmed = (target or ""):match("^%s*(.-)%s*$")
+    if trimmed == "" then
+        error("game must be a non-empty string")
+    end
+    local candidate = trimmed:gsub("[/\\]+$", "")
+    if not candidate:match("^[/\\]") and not candidate:match("^%a:") then
+        local in_lua = join_path(join_path(script_dir, "lua"), candidate)
+        if file_exists(in_lua .. "/" .. detect_entry(in_lua) .. ".lua") then
+            candidate = in_lua
+        else
+            candidate = join_path(script_dir, candidate)
+        end
+    end
+    local new_entry = detect_entry(candidate)
+    if not file_exists(candidate .. "/" .. new_entry .. ".lua") then
+        error("Entry module not found: " .. candidate .. "/" .. new_entry .. ".lua")
+    end
+    if candidate == game_dir then
+        return {
+            switched = false,
+            active_game = path_basename(game_dir),
+            active_dir = game_dir,
+            state = Session.look_state(),
+        }
+    end
+
+    local cur_name = path_basename(game_dir)
+    if Session.started then
+        local slots_copy = {}
+        for k, v in pairs(Session.slots) do
+            slots_copy[k] = { snap = v.snap, history = copy_list(v.history) }
+        end
+        cached_sessions[cur_name] = {
+            snap = ZG._snapshot_state(),
+            history = copy_list(Session.history),
+            slots = slots_copy,
+            undo_stack = copy_list(Session.undo_stack),
+        }
+    end
+
+    for k in pairs(package.loaded) do
+        if not base_loaded[k] then package.loaded[k] = nil end
+    end
+    game_dir = candidate
+    entry = new_entry
+    _file_lines = {}
+    package.path = game_dir .. "/?.lua;" .. base_package_path
+    ZG = require("ZilRuntime")
+    Session.started = false
+    Session.running = false
+    Session.end_reason = nil
+    Session.co = nil
+    Session.output = {}
+    Session.init_snap = nil
+    Session.history = {}
+    Session.slots = {}
+    Session.undo_stack = {}
+    bind_runtime_io()
+
+    local new_name = path_basename(game_dir)
+    local cached = cached_sessions[new_name]
+    cached_sessions[new_name] = nil
+    if cached then
+        Session.ensure_started()
+        restore_with_history(cached.snap, cached.history)
+        Session.slots = cached.slots
+        Session.undo_stack = cached.undo_stack
+        return {
+            switched = true,
+            restored_cached_session = true,
+            active_game = new_name,
+            active_dir = game_dir,
+            state = Session.look_state(),
+        }
+    end
+    local opening = Session.send_command("look")
+    return {
+        switched = true,
+        restored_cached_session = false,
+        active_game = new_name,
+        active_dir = game_dir,
+        opening = opening,
+    }
+end
+
 -- ----------------------------------------------------------------------
 -- MCP JSON-RPC 2.0 サーバー
 -- ----------------------------------------------------------------------
@@ -438,6 +631,16 @@ local TOOLS = {
     { name = "restore_state", description = "Restore game state from an in-memory slot.", inputSchema = { type = "object", properties = { slot = { type = "string" } } } },
     { name = "undo", description = "Undo recent send_command calls.", inputSchema = { type = "object", properties = { steps = { type = "integer" } } } },
     { name = "list_states", description = "List saved slots and undo history.", inputSchema = { type = "object", properties = {} } },
+    { name = "list_games", description = "List available ZilPy Lua games (in lua/) and the currently active game.", inputSchema = { type = "object", properties = {} } },
+    {
+        name = "switch_game",
+        description = "Switch the active Lua game in this MCP server (e.g. 'zork1', 'zork2', 'lua/zork2'), preserving per-game progress in memory.",
+        inputSchema = {
+            type = "object",
+            properties = { game = { type = "string", description = "Game name or directory path (e.g. 'zork1', 'zork2', 'lua/zork2')." } },
+            required = { "game" },
+        },
+    },
 }
 
 local function write_msg(tbl)
@@ -493,6 +696,10 @@ for line in io.lines() do
                         return json.encode(Session.undo(targs.steps))
                     elseif tname == "list_states" then
                         return json.encode(Session.list_states())
+                    elseif tname == "list_games" then
+                        return json.encode(Session.list_games())
+                    elseif tname == "switch_game" then
+                        return json.encode(Session.switch_game(targs.game))
                     else
                         error("Unknown tool: " .. tostring(tname))
                     end

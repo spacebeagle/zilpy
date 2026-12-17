@@ -23,6 +23,7 @@ import importlib
 import inspect
 import json
 import queue
+import subprocess
 import sys
 import threading
 import traceback
@@ -142,6 +143,29 @@ TOOLS: list[dict[str, Any]] = [
         "name": "list_states",
         "description": "List saved in-memory snapshot slots and the available undo history.",
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "list_games",
+        "description": "List available ZilPy games (in out/) and the currently active game.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "switch_game",
+        "description": (
+            "Switch the active game in this MCP server (e.g. 'zork1', 'zork2', 'out/zork2'). "
+            "Preserves per-game progress in memory when switching back and forth, "
+            "and supports automatic hot-restart."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "game": {
+                    "type": "string",
+                    "description": "Game name or directory path (e.g. 'zork1', 'zork2', 'out/zork2').",
+                }
+            },
+            "required": ["game"],
+        },
     },
 ]
 
@@ -506,6 +530,34 @@ class GameSession:
             "undo_history": [entry[0] for entry in self._undo_stack],
         }
 
+    def export_json_state(self) -> dict[str, Any]:
+        """ホットリスタート用に、現在のゲーム状態を JSON 辞書として取り出す。"""
+        if self._runtime is None or not self.running:
+            return {"started": False}
+        collect = getattr(self._runtime, "collect_json_state", None)
+        if collect is None:
+            return {"started": False}
+        return {
+            "started": True,
+            "state": collect(),
+            "history": list(self._history),
+        }
+
+    def import_json_state(self, payload: dict[str, Any]) -> bool:
+        """`export_json_state` の JSON 辞書を新しいセッションへ復元する。"""
+        if not payload.get("started"):
+            return False
+        self.ensure_started()
+        self._take_output()
+        apply_fn = getattr(self._runtime, "apply_json_state", None)
+        if apply_fn is None:
+            return False
+        if not apply_fn(payload["state"]):
+            return False
+        self._history = list(payload.get("history") or [])
+        self._undo_stack.clear()
+        return True
+
     def stop(self) -> None:
         """ゲームのスレッドを止める (サーバーの終了時)。"""
         if self.running:
@@ -617,6 +669,249 @@ class GameSession:
         return items
 
 
+def _collect_py_mtimes(game_dir: Path) -> dict[str, int]:
+    """ゲームディレクトリ配下の `.py` ファイルの更新時刻 (ns) を収集する。"""
+    mtimes: dict[str, int] = {}
+    for path in sorted(game_dir.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        try:
+            mtimes[str(path)] = path.stat().st_mtime_ns
+        except OSError:
+            continue
+    return mtimes
+
+
+class WorkerProxySession:
+    """子ワーカープロセスで GameSession を動かし、`.py` 更新時に自動ホットリスタートする。"""
+
+    def __init__(self, game_dir: Path, entry: str, worker_args: list[str], extra_args: list[str] | None = None) -> None:
+        self.game_dir = game_dir
+        self.entry = entry
+        self._worker_args = worker_args
+        self._extra_args = list(extra_args or [])
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._mtimes: dict[str, int] = {}
+        self._pending_notice: str = ""
+        self._saved_game_states: dict[str, dict[str, Any]] = {}
+
+    def _start_worker(self) -> None:
+        cmd = [sys.executable, str(Path(__file__).resolve()), "--worker", *self._worker_args]
+        self._proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=sys.stderr,
+        )
+        self._mtimes = _collect_py_mtimes(self.game_dir)
+
+    def _stop_worker(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2.0)
+
+    def _rpc(self, op: str, **params: Any) -> Any:
+        if self._proc is None or self._proc.poll() is not None:
+            self._start_worker()
+        assert self._proc is not None and self._proc.stdin is not None and self._proc.stdout is not None
+        req = json.dumps({"op": op, **params}, ensure_ascii=False) + "\n"
+        self._proc.stdin.write(req.encode("utf-8"))
+        self._proc.stdin.flush()
+        raw = self._proc.stdout.readline()
+        if not raw:
+            raise RuntimeError("Game worker exited unexpectedly")
+        resp = json.loads(raw.decode("utf-8", errors="replace"))
+        if not resp.get("ok"):
+            raise RuntimeError(resp.get("error", "Unknown worker error"))
+        return resp.get("result")
+
+    def _ensure_fresh_worker(self, preserve_state: bool = True) -> None:
+        if self._proc is None or self._proc.poll() is not None:
+            self._start_worker()
+            return
+        current = _collect_py_mtimes(self.game_dir)
+        if current == self._mtimes:
+            return
+        exported: dict[str, Any] | None = None
+        if preserve_state:
+            try:
+                exported = self._rpc("export_json")
+            except Exception as exc:  # noqa: BLE001
+                print(f"[ZilMcp] JSON export before hot-restart failed: {exc}", file=sys.stderr)
+                exported = None
+        self._stop_worker()
+        self._start_worker()
+        if preserve_state and exported and exported.get("started"):
+            restored = self._rpc("import_json", payload=exported)
+            if restored:
+                self._pending_notice = "[ZilMcp] Source change detected; hot-restarted game from JSON state.\n"
+            else:
+                self._pending_notice = "[ZilMcp] Source change detected; restarted game (JSON restore failed).\n"
+
+    def send_command(self, command: str) -> str:
+        self._ensure_fresh_worker(preserve_state=True)
+        notice = self._pending_notice
+        self._pending_notice = ""
+        text = self._rpc("send_command", command=command)
+        return f"{notice}{text}" if notice else text
+
+    def look_state(self) -> dict[str, Any]:
+        self._ensure_fresh_worker(preserve_state=True)
+        return self._rpc("look_state")
+
+    def restart(self) -> str:
+        self._ensure_fresh_worker(preserve_state=False)
+        self._pending_notice = ""
+        return self._rpc("restart")
+
+    def save_state(self, slot: str = "default") -> dict[str, Any]:
+        self._ensure_fresh_worker(preserve_state=True)
+        return self._rpc("save_state", slot=slot)
+
+    def restore_state(self, slot: str = "default") -> dict[str, Any]:
+        self._ensure_fresh_worker(preserve_state=True)
+        return self._rpc("restore_state", slot=slot)
+
+    def undo(self, steps: int = 1) -> dict[str, Any]:
+        self._ensure_fresh_worker(preserve_state=True)
+        return self._rpc("undo", steps=steps)
+
+    def list_states(self) -> dict[str, Any]:
+        self._ensure_fresh_worker(preserve_state=True)
+        return self._rpc("list_states")
+
+    def list_games(self) -> dict[str, Any]:
+        repo_root = Path(__file__).resolve().parent
+        out_root = repo_root / "out"
+        out_games = sorted(p.name for p in out_root.iterdir() if p.is_dir()) if out_root.is_dir() else []
+        return {
+            "active_game": self.game_dir.name,
+            "active_dir": str(self.game_dir),
+            "out_dir": out_games,
+            "cached_sessions": sorted(self._saved_game_states),
+        }
+
+    def switch_game(self, game: str) -> dict[str, Any]:
+        target = game.strip()
+        if not target:
+            raise ValueError("game must be a non-empty string")
+        repo_root = Path(__file__).resolve().parent
+        candidate = Path(target)
+        if not candidate.is_absolute():
+            if (repo_root / "out" / target).is_dir():
+                candidate = repo_root / "out" / target
+            else:
+                candidate = repo_root / target
+        if not candidate.exists():
+            raise ValueError(f"Game directory not found: {target!r}")
+        new_dir = candidate.resolve()
+        new_entry = _detect_entry(new_dir)
+        if not (new_dir / f"{new_entry}.py").exists():
+            raise ValueError(f"Entry module not found: {new_dir / (new_entry + '.py')}")
+
+        if new_dir.resolve() == self.game_dir.resolve():
+            self._ensure_fresh_worker(preserve_state=True)
+            return {
+                "switched": False,
+                "active_game": self.game_dir.name,
+                "active_dir": str(self.game_dir),
+                "state": self._rpc("look_state"),
+            }
+
+        # 現在のゲームが開始済みなら、戻ったとき用に JSON 状態を保持する
+        if self._proc is not None and self._proc.poll() is None:
+            try:
+                exported = self._rpc("export_json")
+                if exported and exported.get("started"):
+                    self._saved_game_states[self.game_dir.name] = exported
+            except Exception as exc:  # noqa: BLE001
+                print(f"[ZilMcp] Failed to cache state on switch: {exc}", file=sys.stderr)
+
+        self._stop_worker()
+        self.game_dir = new_dir
+        self.entry = new_entry
+        self._worker_args = [str(new_dir), "--entry", new_entry, *self._extra_args]
+        self._pending_notice = ""
+        self._start_worker()
+
+        cached = self._saved_game_states.pop(new_dir.name, None)
+        if cached and cached.get("started") and self._rpc("import_json", payload=cached):
+            return {
+                "switched": True,
+                "restored_cached_session": True,
+                "active_game": self.game_dir.name,
+                "active_dir": str(self.game_dir),
+                "state": self._rpc("look_state"),
+            }
+        opening = self._rpc("send_command", command="look")
+        return {
+            "switched": True,
+            "restored_cached_session": False,
+            "active_game": self.game_dir.name,
+            "active_dir": str(self.game_dir),
+            "opening": opening,
+        }
+
+    def stop(self) -> None:
+        self._stop_worker()
+
+
+class _WorkerServer:
+    """親プロキシからの 1 行 JSON 指示を受けて GameSession を実行するワーカー。"""
+
+    def __init__(self, session: GameSession, out: Any) -> None:
+        self.session = session
+        self._out = out
+
+    def _reply(self, payload: dict[str, Any]) -> None:
+        data = json.dumps(payload, ensure_ascii=False) + "\n"
+        self._out.write(data.encode("utf-8"))
+        self._out.flush()
+
+    def serve(self, stream: Any) -> None:
+        for raw in stream:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+                op = msg.get("op")
+                if op == "send_command":
+                    res: Any = self.session.send_command(msg["command"])
+                elif op == "look_state":
+                    res = self.session.look_state()
+                elif op == "restart":
+                    res = self.session.restart()
+                elif op == "save_state":
+                    res = self.session.save_state(msg.get("slot", "default"))
+                elif op == "restore_state":
+                    res = self.session.restore_state(msg.get("slot", "default"))
+                elif op == "undo":
+                    res = self.session.undo(msg.get("steps", 1))
+                elif op == "list_states":
+                    res = self.session.list_states()
+                elif op == "export_json":
+                    res = self.session.export_json_state()
+                elif op == "import_json":
+                    res = self.session.import_json_state(msg["payload"])
+                else:
+                    raise ValueError(f"Unknown worker op: {op!r}")
+                self._reply({"ok": True, "result": res})
+            except Exception as exc:  # noqa: BLE001
+                self._reply({"ok": False, "error": str(exc)})
+
+
 class McpServer:
     """標準入出力で JSON-RPC 2.0 を話す、最小限の MCP サーバー。"""
 
@@ -717,6 +1012,13 @@ class McpServer:
                 text = json.dumps(self.session.undo(steps), ensure_ascii=False, indent=2)
             elif name == "list_states":
                 text = json.dumps(self.session.list_states(), ensure_ascii=False, indent=2)
+            elif name == "list_games":
+                text = json.dumps(self.session.list_games(), ensure_ascii=False, indent=2)
+            elif name == "switch_game":
+                game = args.get("game")
+                if not isinstance(game, str) or not game.strip():
+                    raise ValueError("game must be a non-empty string")
+                text = json.dumps(self.session.switch_game(game), ensure_ascii=False, indent=2)
             else:
                 self._error(request_id, -32602, f"Unknown tool: {name}")
                 return
@@ -789,6 +1091,7 @@ def main() -> None:
     parser.add_argument("--d1", action="store_true", help="DecisionModel (d1-2B) 連携を有効にする")
     parser.add_argument("--d1-url", default="http://127.0.0.1:8081", help="DecisionModel サーバーの URL")
     parser.add_argument("--d1-auto-start", action="store_true", help="DecisionModel サーバー未起動時に自動起動する")
+    parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     game_dir = Path(args.game_dir)
@@ -796,6 +1099,7 @@ def main() -> None:
         # Claude Code などがどのディレクトリから起動しても動くように、
         # このファイルの場所を基準にする
         game_dir = Path(__file__).resolve().parent / game_dir
+    game_dir = game_dir.resolve()
     entry = args.entry or _detect_entry(game_dir)
     if not (game_dir / f"{entry}.py").exists():
         sys.exit(f"{game_dir / (entry + '.py')} が見つかりません")
@@ -804,13 +1108,28 @@ def main() -> None:
     # 通常の出力は標準エラーへ回す
     protocol_out = sys.stdout.buffer
     sys.stdout = sys.stderr
-    decision_hook = _init_decision_hook(args)
-    session = GameSession(game_dir, entry, decision_hook=decision_hook)
-    server = McpServer(session, protocol_out)
+    if args.worker:
+        decision_hook = _init_decision_hook(args)
+        session = GameSession(game_dir, entry, decision_hook=decision_hook)
+        worker = _WorkerServer(session, protocol_out)
+        try:
+            worker.serve(sys.stdin.buffer)
+        finally:
+            session.stop()
+        return
+
+    extra_args: list[str] = []
+    if args.d1:
+        extra_args.extend(["--d1", "--d1-url", args.d1_url])
+        if args.d1_auto_start:
+            extra_args.append("--d1-auto-start")
+    worker_args = [str(game_dir), "--entry", entry, *extra_args]
+    proxy = WorkerProxySession(game_dir, entry, worker_args, extra_args=extra_args)
+    server = McpServer(proxy, protocol_out)  # type: ignore[arg-type]
     try:
         server.serve(sys.stdin.buffer)
     finally:
-        session.stop()
+        proxy.stop()
 
 
 if __name__ == "__main__":

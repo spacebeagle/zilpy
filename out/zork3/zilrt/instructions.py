@@ -63,7 +63,13 @@ def _dem_random(limit: int, ctx: Any, hook: Any) -> int | None:
                     if len(unique) >= 2:
                         outer = frame.f_back.f_code.co_name if frame.f_back else caller
                         dem_ctx = _build_dem_context(ctx, outer)
-                        picked = hook.decide_choice(dem_ctx, {c: 1.0 for c in unique})
+                        options = {c: 1.0 for c in unique}
+                        if hasattr(hook, "decide_choice_detail"):
+                            picked, probs = hook.decide_choice_detail(dem_ctx, options)
+                            if not probs:  # 未接続・通信失敗。先頭の候補に固定せず、通常の乱数へ戻す
+                                return None
+                        else:
+                            picked = hook.decide_choice(dem_ctx, options)
                         return candidates.index(picked) + 1
 
         # 2) ZPROB(BASE): デーモン / キャラアクション内の確率判定を eval_fuzzy で補正する

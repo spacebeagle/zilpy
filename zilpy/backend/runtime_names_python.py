@@ -1,4 +1,4 @@
-"""ZilRuntime.py の公開名 (170 個)。tools/runtime_names.py が書き出す。手で直さない。
+"""ZilRuntime.py の公開名 (179 個)。tools/runtime_names.py が書き出す。手で直さない。
 
 ローカル変数の名前がこれとぶつかると、変換器は末尾に `_l` を付ける (zilpy.front.nodes.local_name)。
 """
@@ -57,6 +57,7 @@ RUNTIME_NAMES: frozenset[str] = frozenset({
     "GameContext",
     "GlobalRef",
     "HLIGHT",
+    "HOT_RESTART",
     "ID",
     "INPUT",
     "INTBL_p",
@@ -65,8 +66,11 @@ RUNTIME_NAMES: frozenset[str] = frozenset({
     "ITABLE",
     "IUVECTOR",
     "IVECTOR",
+    "JSON_SAVE_FORMAT",
+    "JSON_SAVE_SUFFIX",
     "LENGTH",
     "LEXV_ENTRY_SIZE",
+    "LIST_JSON_SAVES",
     "LIST_SAVES",
     "LOC",
     "LOW_DIRECTION",
@@ -122,10 +126,12 @@ RUNTIME_NAMES: frozenset[str] = frozenset({
     "REST",
     "RESTART",
     "RESTORE",
+    "RESTORE_JSON",
     "ROOM",
     "ROOM_p",
     "S",
     "SAVE",
+    "SAVE_JSON",
     "SAVE_SUFFIX",
     "SCREEN",
     "SCREEN_HEIGHT",
@@ -169,6 +175,9 @@ RUNTIME_NAMES: frozenset[str] = frozenset({
     "ZilGlobals",
     "ZilQuit",
     "ZilRestart",
+    "apply_json_state",
+    "capture_json_baseline",
+    "collect_json_state",
     "get_context",
     "restore_snapshot",
     "set_context",

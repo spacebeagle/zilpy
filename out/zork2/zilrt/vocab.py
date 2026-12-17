@@ -765,10 +765,25 @@ def READ(inbuf: Table, lexv: Table) -> bool:
     ctx.io.upper_dirty = False
     ctx.io.pending_keys = []
     input_hook = ctx.io.input_hook
-    try:
-        line = (input_hook() if input_hook is not None else input()).lower()
-    except EOFError:
-        QUIT()
+    if _consume_hot_load():
+        line = "look"
+    else:
+        while True:
+            try:
+                raw_line = input_hook() if input_hook is not None else input()
+            except EOFError:
+                QUIT()
+            if not ctx.io.embedded:
+                meta_result = _handle_json_meta_command(raw_line)
+                if meta_result is _META_HANDLED:
+                    _write(">")
+                    _sys.stdout.flush()
+                    continue
+                if isinstance(meta_result, str):
+                    line = meta_result
+                    break
+            line = raw_line.lower()
+            break
     if inbuf_keys and isinstance(ctx.__dict__.get(inbuf_keys[0]), Table):
         inbuf = ctx.__dict__[inbuf_keys[0]]
     if lexv_keys and isinstance(ctx.__dict__.get(lexv_keys[0]), Table):
@@ -789,6 +804,44 @@ def READ(inbuf: Table, lexv: Table) -> bool:
         PUTB(lexv, pos + 2, len(word))
         PUTB(lexv, pos + 3, start + 1)
     return True
+
+
+_META_HANDLED = object()
+
+
+def _handle_json_meta_command(raw_line: str) -> Any:
+    """READ の入力行が JSON セーブ/ホットリスタート用のメタコマンドなら処理する。
+
+    Returns:
+        None: 通常のゲームコマンドとして処理する。
+        _META_HANDLED: 処理済み (次の入力行を待つ)。
+        str: 代わりにゲームへ渡すコマンド文字列 (例: 復元直後の `"look"`)。
+    """
+    stripped = raw_line.strip()
+    if not stripped.startswith("@"):
+        return None
+    parts = stripped.split(None, 1)
+    cmd = parts[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else None
+    if cmd == "@jsave":
+        ok = SAVE_JSON(arg)
+        _write(f"[ZilRuntime] JSON save {'succeeded' if ok else 'failed'} ({arg or 'default'}).\n")
+        return _META_HANDLED
+    if cmd == "@jload":
+        if RESTORE_JSON(arg):
+            _write(f"[ZilRuntime] JSON restore succeeded ({arg or 'default'}).\n")
+            return "look"
+        _write(f"[ZilRuntime] JSON restore failed ({arg or 'default'}).\n")
+        return _META_HANDLED
+    if cmd == "@jsaves":
+        slots = LIST_JSON_SAVES()
+        _write(f"[ZilRuntime] JSON saves: {', '.join(slots) if slots else '(none)'}\n")
+        return _META_HANDLED
+    if cmd == "@hotrestart":
+        if not HOT_RESTART(arg):
+            _write(f"[ZilRuntime] Hot-restart failed ({arg or 'hotrestart'}).\n")
+        return _META_HANDLED
+    return None
 
 
 def VERSION(*args: Any) -> bool:
@@ -896,11 +949,19 @@ from .context import (  # noqa: E402  (呼ぶときにだけ要る名前。循�
 from .exits import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
     _wide_exits,
 )
+from .io import (  # noqa: E402
+    _write,
+)
 from .objects import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
     Direction,
 )
 from .saves import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
+    HOT_RESTART,
+    LIST_JSON_SAVES,
     QUIT,
+    RESTORE_JSON,
+    SAVE_JSON,
+    _consume_hot_load,
 )
 from .tables import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
     GETB,

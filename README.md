@@ -1,145 +1,153 @@
 # ZilPy
 
-ZIL (Zork Implementation Language) のソースコードを Python または Lua 5.1 互換コードへ変換するトランスパイラです。
-Infocom のテキストアドベンチャー (Zork I・II・III など) の ZIL ソースを読み込み、Python または Lua で動作するモジュール群を生成します。
+**English** | [日本語](README_JP.md)
 
-## 特長
+A transpiler that converts ZIL (Zork Implementation Language) source code into Python or Lua 5.1-compatible code.
+It reads ZIL source files from Infocom text adventures (such as Zork I, II, and III) and generates runnable Python or Lua modules.
 
-- ZIL ソースを字句解析・構文解析して AST を生成し、Python または Lua 5.1 互換ソースへ変換します (`--target python` / `--target lua`)。
-- `<INSERT-FILE "...">` を再帰的にたどり、参照先の ZIL ファイルも個別のモジュールへ変換します。
-- 生成コードが使うランタイム (入口の `ZilRuntime.py` と中身の `zilrt/` フォルダー。Lua 版は `ZilRuntime.lua` と `zilrt/`) を出力先へ自動でコピーします。出力先のフォルダーを丸ごとコピーすれば、ほかの場所でも動きます。
-- 生成した `.py` / `.lua` を直接実行して遊べます (Python 版・Lua 版ともに、Zork I・II・III を含む Infocom の 27 作品で変換・クリアまで動作確認済みです。このリポジトリに含むのは、MIT ライセンスの Zork I・II・III だけです)。
-- Z-machine のバージョン 3 向けの作品に加えて、バージョン 4 以降 (EZIP) 向けの作品 (Trinity、A Mind Forever Voyaging、Bureaucracy、Nord and Bert Couldn't Make Head or Tail of It) も変換してクリアまで動作確認済みです。ただし、v4 対応は一部機能が簡易実装です (「既知の制限」を参照)。
+> **Documentation**: See [Learning ZilPy](Learning%20ZilPy.md) for a practical guide to writing interactive fiction with ZilPy.
 
-このリポジトリに含まれるのは Zork I・II・III です。ほかの作品は `python ZilSetup.py` で取得して変換できます (「ほかの Infocom 作品を変換する」を参照)。
+## Features
 
-## 必要環境
+- Lexes and parses ZIL source code into an AST, then transpiles it into Python or Lua 5.1-compatible source (`--target python` / `--target lua`).
+- Recursively follows `<INSERT-FILE "...">` directives and converts referenced ZIL files into separate modules.
+- Automatically copies the runtime used by generated code (`ZilRuntime.py` entry point and `zilrt/` directory; for Lua, `ZilRuntime.lua` and `zilrt/`) into the output directory. Copying the entire output directory lets you run it anywhere.
+- You can run and play the generated `.py` / `.lua` files directly (verified to convert and play through to completion on both Python and Lua targets for 27 Infocom titles including Zork I, II, and III; this repository includes only the MIT-licensed Zork I, II, and III).
+- In addition to Z-machine version 3 titles, version 4+ (EZIP) titles (Trinity, A Mind Forever Voyaging, Bureaucracy, Nord and Bert Couldn't Make Head or Tail of It) have also been verified to convert and play through to completion. However, some v4 features are simplified (see "Known Limitations").
 
-- Python 3.10 以降 (`X | Y` 形式の型ヒントを使用しています)
-- 外部ライブラリは不要です。
-- `--target lua` の生成コードを実行する場合は、Lua 5.1 互換の `lua` 実行環境 (Lua 5.1 / LuaJIT / Lua 5.4 など) が必要です。
+This repository includes Zork I, II, and III. Other titles can be fetched and converted using `python ZilSetup.py` (see "Converting Other Infocom Titles").
 
-## 使い方
+## Requirements
+
+- Python 3.10 or later (uses `X | Y` union type hints)
+- No external libraries required.
+- To run code generated with `--target lua`, a Lua 5.1-compatible `lua` runtime (Lua 5.1 / LuaJIT / Lua 5.4, etc.) is required.
+
+## Usage
 
 ```powershell
-python ZilPy.py [--target {python,lua}] [-d DIR] [--print-ast] [オプション] zilfile [zilfile ...]
+python ZilPy.py [--target {python,lua}] [-d DIR] [--print-ast] [options] zilfile [zilfile ...]
 ```
 
-| 引数 | 説明 |
+| Argument | Description |
 |---|---|
-| `zilfile` | 変換するメインの ZIL ファイル (複数指定可) |
-| `--target {python,lua}` | 出力言語 (既定値: `python`) |
-| `-d`, `--outdir DIR` | 出力先ディレクトリ (既定値: `out`) |
-| `--print-ast` | 変換前に AST を標準出力へ表示する |
-| `--zil-source` | ルーチンの前に、ZIL の原文をコメントとして入れる (`# | <ROUTINE V-VERBOSE ()`。既定はオフ) |
-| `--annotate {normal,full}` | マクロの注記の量。`full` では、関数にしたマクロと共通マクロの組み込みの呼び出しにも付ける (既定値: `normal`) |
-| `--no-macro-comments` | マクロを展開した場所の注記と、`DEFMAC` の原文のコメントを出さない |
-| `--no-zil-locations` | 定義の前の `# zil: ファイル:行` を出さない |
-| `--no-zil-comments` | ZIL のコメント (`;"..."`) を残さない |
-| `--no-macro-functions` | マクロを関数にせず、すべての呼び出しをその場で展開する |
-| `--macro-report FILE` | 作品のマクロの扱いと呼び出しの数の一覧を書く |
-| `--name-report FILE` | ゲームとランタイムで重なる名前と、呼び出しにどちらを使うかの一覧を書く |
+| `zilfile` | Main ZIL file(s) to convert (multiple allowed) |
+| `--target {python,lua}` | Output language (default: `python`) |
+| `-d`, `--outdir DIR` | Output directory (default: `out`) |
+| `--print-ast` | Print the AST to stdout before conversion |
+| `--zil-source` | Insert original ZIL source as comments before each routine (`# | <ROUTINE V-VERBOSE ()`; off by default) |
+| `--annotate {normal,full}` | Amount of macro annotations. `full` also annotates macro functions and calls to built-in common macros (default: `normal`) |
+| `--no-macro-comments` | Omit macro expansion site annotations and original `DEFMAC` comments |
+| `--no-zil-locations` | Omit `# zil: file:line` comments before definitions |
+| `--no-zil-comments` | Omit ZIL comments (`;"..."`) |
+| `--no-macro-functions` | Inline all macro calls instead of turning macros into functions |
+| `--macro-report FILE` | Write a report of macro handling and call counts for the title |
+| `--name-report FILE` | Write a report of name collisions between the game and runtime and which is used at each call site |
 
-### 例
+### Examples
 
-Zork I を Python / Lua へ変換します。
+Convert Zork I to Python / Lua:
 
 ```powershell
 python ZilPy.py -d out\zork1 zork1\zork1.zil
 python ZilPy.py --target lua -d lua\zork1 zork1\zork1.zil
 ```
 
-出力先を指定しない場合は、カレントディレクトリの `out` 直下に出力されます。
-ゲームごとに分けたい場合は、`-d` で `out\<ゲーム名>` のように指定してください。
+If no output directory is specified, files are written directly under `out` in the current directory.
+To separate games, specify `-d out\<game_name>`.
 
-### 終了コード
+### Exit Codes
 
-| 値 | 意味 |
+| Code | Meaning |
 |---|---|
-| 0 | すべて成功 |
-| 1 | 読み込み・構文解析の失敗、または INSERT-FILE の参照先が見つからなかった |
+| 0 | All succeeded |
+| 1 | Read/parse failure, or an `INSERT-FILE` target could not be found |
 
-## 変換したゲームの起動
+## Running a Converted Game
 
-変換した出力先のディレクトリへ移動して、メインモジュールを実行します。
-メインモジュールの名前は、変換に指定した ZIL ファイル名を小文字にしたものです。
+Change into the output directory and run the main module.
+The main module name is the lowercase name of the ZIL file passed to the transpiler.
 
 ```powershell
-# Python 版
-python ZilPy.py -d out\zork1 zork1\zork1.zil     # 変換
+# Python version
+python ZilPy.py -d out\zork1 zork1\zork1.zil     # Convert
 cd out\zork1
-python zork1.py                                   # 起動
+python zork1.py                                   # Run
 
-# Lua 版
+# Lua version
 python ZilPy.py --target lua -d lua\zork1 zork1\zork1.zil
 cd lua\zork1
 lua zork1.lua
 ```
 
-Zork II・III も同じ手順です (`out\zork2` の `zork2.py`、`out\zork3` の `zork3.py`)。
+The steps are the same for Zork II and III (`zork2.py` in `out\zork2`, `zork3.py` in `out\zork3`).
 
-- コマンドは標準入力から 1 行ずつ読みます。終了するには `quit` と入力して `y` と答えます。
-- 出力先には `ZilRuntime.py`・`zilrt/`・`ZilGlobal.py` が一緒に置かれるので、そのディレクトリの中から実行してください。別のディレクトリから実行する場合は、出力先を `PYTHONPATH` に指定します。
-- 起動時に、全ファイルのグローバル宣言を評価してからゲームの開始ルーチン (`GO`) を呼びます。
+- Commands are read one line at a time from stdin. To exit, enter `quit` and answer `y`.
+- `ZilRuntime.py`, `zilrt/`, and `ZilGlobal.py` are placed in the output directory, so run the game from inside that directory. To run from another directory, add the output directory to `PYTHONPATH`.
+- On startup, all global declarations across all files are evaluated before calling the game's entry routine (`GO`).
 
-### セーブとリストア
+### Save and Restore
 
-ゲーム内で `save` と入力すると、カレントディレクトリの `<ゲーム名>.sav` (例: `zork1.sav`) に状態を保存します。`restore` で読み込みます。
-既定では単一ファイルへの上書きですが、ランタイムの Python API (`SAVE(slot=...)`、`RESTORE(slot=...)`、`LIST_SAVES()`) では名前付き複数スロット (`<ゲーム名>.<slot>.sav`) にも対応しています。
+Entering `save` in-game saves the state to `<game_name>.sav` (e.g., `zork1.sav`) in the current directory; `restore` loads it.
+By default this overwrites a single file, while the runtime Python API (`SAVE(slot=...)`, `RESTORE(slot=...)`, `LIST_SAVES()`) also supports named multiple slots (`<game_name>.<slot>.sav`).
 
-- 保存する内容は、グローバル変数、全オブジェクト (プロパティ・フラグ・親子関係)、乱数の状態です。
-- 通常の保存先への書き込みが権限エラーなどで失敗した場合は、一時ディレクトリ (`<temp>/zilpy_saves/`) へ自動的にフォールバックして保存・復元し、失敗原因を標準エラー出力へ記録します。
-- 保存には Python の `pickle` を使います。ファイルは Python のバージョンや、変換後のコードに依存します。変換し直したゲームでは、古い保存ファイルを読み込めないことがあります (その場合は `Failed.` と表示します)。
-- 信頼できない保存ファイルを読み込まないでください (`pickle` は、読み込み時にコードを実行できます)。
-- `restart` は、ゲームのプロセスを再起動します (MCP サーバーの場合は後述)。
+- Saved state includes global variables, all objects (properties, flags, parent-child relationships), and RNG state.
+- If writing to the normal save path fails (e.g., due to permission errors), it automatically falls back to saving/restoring in a temporary directory (`<temp>/zilpy_saves/`) and logs the failure reason to stderr.
+- Saving uses Python's `pickle`. Save files depend on the Python version and the generated code. Re-converted games may not be able to load older save files (in which case `Failed.` is displayed).
+- Do not load untrusted save files (`pickle` can execute arbitrary code when loading).
+- `restart` restarts the game process (for MCP server behavior, see below).
 
-### コマンドをまとめて入力する
+### Batching Commands
 
-入力をファイルに書いて、リダイレクトで渡せます。動作確認に便利です。
+You can write commands to a file and pass them via redirection, which is convenient for testing.
 
 ```powershell
 cmd /c "python zork1.py < commands.txt"
 ```
 
-PowerShell のパイプ (`Get-Content ... | python zork1.py`) は、先頭に BOM が付いてゲームが最初の 1 行を読み違えることがあるため、`cmd /c` のリダイレクトを使ってください。ファイルは ASCII で保存します。
+PowerShell pipes (`Get-Content ... | python zork1.py`) may prepend a BOM and cause the game to misread the first line, so use `cmd /c` redirection instead. Save the file as ASCII.
 
-### MCP サーバーとして LLM から遊ぶ
+### Playing from an LLM as an MCP Server
 
-`ZilMcp.py` (Python 版) および `ZilMcp.lua` (Lua 版) は、変換したゲームを MCP サーバー (標準入出力の JSON-RPC 2.0) として公開します。外部パッケージは不要です。
+`ZilMcp.py` (Python) and `ZilMcp.lua` (Lua) expose converted games as an MCP server (JSON-RPC 2.0 over stdio). No external packages are required.
 
 ```powershell
-python ZilMcp.py out/zork1                 # Python 版: out/zork1/zork1.py を起動する
+python ZilMcp.py out/zork1                 # Python: launches out/zork1/zork1.py
 python ZilMcp.py out/zork2
-lua ZilMcp.lua lua/zork1 --entry zork1     # Lua 版: lua/zork1/zork1.lua を起動する
+lua ZilMcp.lua lua/zork1 --entry zork1     # Lua: launches lua/zork1/zork1.lua
 ```
 
-lua がない環境 (Windows など) では、Lua 版を lupa (`pip install lupa`) で動かせます: `python tools/lua_lupa.py ZilMcp.lua lua/zork1`。
+In environments without `lua` (such as Windows), you can run the Lua version via `lupa` (`pip install lupa`): `python tools/lua_lupa.py ZilMcp.lua lua/zork1`.
 
-プロジェクトの `.mcp.json` には、27 作品の Python 版と Lua 版 (`zork1` と `zork1-lua` など、54 個) を登録してあります。Lua 版のサーバーは `python tools/lua_lupa.py ZilMcp.lua lua/<作品名>` で起動するので、`python` に lupa が要ります (`pip install lupa`)。lua を入れてある場合は、`.mcp.json` のコマンドを `lua ZilMcp.lua lua/<作品名>` に書き換えても動きます。
+The project's `.mcp.json` registers both Python and Lua versions for 27 titles (54 entries, e.g., `zork1` and `zork1-lua`). The Lua servers launch via `python tools/lua_lupa.py ZilMcp.lua lua/<title>`, so `lupa` is required in `python` (`pip install lupa`). If you have `lua` installed, you can also edit `.mcp.json` to use `lua ZilMcp.lua lua/<title>`.
 
-`zork1`・`zork2`・`zork3` (と `-lua`) は、そのまま使えます (Claude Code では、初回に MCP サーバーの使用の承認を求められます)。ほかの作品のサーバーは、その作品を `out/<作品名>` (Lua 版は `lua/<作品名>`) に変換するまで接続に失敗します。変換したあとは、ツールを再起動してください。
+`zork1`, `zork2`, and `zork3` (and their `-lua` counterparts) work out of the box (Claude Code will prompt for approval the first time you use an MCP server). Other titles' servers will fail to connect until you convert them into `out/<title>` (or `lua/<title>` for Lua). After converting, restart your tool.
 
-| ツール | 内容 |
+| Tool | Description |
 |---|---|
-| `send_command` | 英語のコマンドを 1 つ送り、次の入力待ちまでの出力を返す。初回はゲームを開始し、開始時の文章も返す |
-| `look_state` | プレイヤーが今知覚できる範囲 (場所・明るさ・持ち物・見える物) を JSON で返す。隠れた物や他の部屋は含めない |
-| `restart_game` | 最初からやり直す (`quit` で終了した後も使える) |
-| `save_state` | 現在のゲーム状態をメモリ上の名前付きスロット (既定: `default`) へ保存する (ターンを進めず、ファイル書き込みも行わない) |
-| `restore_state` | メモリ上の名前付きスロットから状態を復元し、復元後の知覚状態 (`look_state`) を返す |
-| `undo` | `send_command` 実行前に自動保存された履歴を使い、指定手数 (既定: 1、最大 20 手) 前の状態へ戻す |
-| `list_states` | 保存済みメモリスロットの一覧と Undo 履歴を JSON で返す |
+| `send_command` | Sends one English command and returns output up to the next prompt. Starts the game and returns the opening text on the first call |
+| `look_state` | Returns what the player can currently perceive (location, lighting, inventory, visible objects) as JSON. Excludes hidden objects and other rooms |
+| `restart_game` | Restarts from the beginning (also works after ending with `quit`) |
+| `save_state` | Saves the current game state to a named in-memory slot (default: `default`) without advancing the turn or writing to disk |
+| `restore_state` | Restores state from a named in-memory slot and returns the resulting perceptual state (`look_state`) |
+| `undo` | Reverts to the state N turns ago (default: 1, max: 20) using snapshots automatically saved before each `send_command` |
+| `list_states` | Returns a JSON list of saved in-memory slots and undo history |
+| `list_games` | Lists available converted games (`out/` for Python, `lua/` for Lua), the currently active game, and cached sessions |
+| `switch_game` | Switches the active game in-process/worker (`zork1`, `zork2`, `out/zork2`, etc.), caching the previous game's progress in memory and restoring it when switching back |
 
-- ゲームは別スレッドで通常どおり動かし、`ZilRuntime.set_io` で入出力だけを差し替えます。変換したコードには手を入れません。
-- MCP サーバーでのゲーム内 `save` / `restore` は `<ゲーム名>-mcp.sav` (例: `out/zork1/zork1-mcp.sav`) を使い、コマンドラインで遊ぶときの保存ファイルとは分けています。あわせて `save_state` / `restore_state` / `undo` を使うと、ディスク権限やファイル上書きを気にせずメモリ上で高速にやり直せます。
-- `restart` は、プロセスを再起動せず、開始時に保存した状態へ戻します (`undo` 履歴はクリアされますが、名前付きメモリスロットは保持されます)。
+- In `ZilMcp.py`, the game runs in a child worker process (`--worker`) and automatically hot-restarts while preserving JSON state when `.py` files in the game directory are modified. Both `ZilMcp.py` and `ZilMcp.lua` support switching games with `switch_game` while keeping per-game progress in memory.
 
-## 生成されるファイル
+- The game runs normally in a separate thread with only I/O swapped via `ZilRuntime.set_io`. Generated code is not modified.
+- In-game `save` / `restore` under the MCP server uses `<game_name>-mcp.sav` (e.g., `out/zork1/zork1-mcp.sav`), separate from CLI play saves. Combined with `save_state` / `restore_state` / `undo`, you can retry quickly in memory without worrying about disk permissions or overwriting files.
+- `restart` restores the snapshot saved at startup without restarting the process (`undo` history is cleared, while named memory slots are preserved).
 
-ZIL ファイル 1 つにつき、Python モジュールが 1 つ生成されます。
-モジュール名はファイル名を小文字にし、Python の識別子として有効な形へ変換したものです
-(例: `1dungeon.zil` → `_1dungeon.py`)。
+## Generated Files
 
-メインとして指定したファイルの末尾には、起動用のコードが追加されます。
+One Python module is generated per ZIL file.
+The module name is the lowercase filename converted into a valid Python identifier
+(e.g., `1dungeon.zil` → `_1dungeon.py`).
+
+Startup code is appended to the end of the file specified as the main file:
 
 ```python
 if __name__ == "__main__":
@@ -147,150 +155,150 @@ if __name__ == "__main__":
     ZG.GO()
 ```
 
-各モジュールは、先頭で `from ZilRuntime import *` によりランタイムを取り込み、`import ZilGlobal` でグローバル宣言を登録します。
-`INSERT-FILE` の位置は、対応するモジュールの `from モジュール import *` に置き換わります。
+Each module imports the runtime at the top with `from ZilRuntime import *` and registers global declarations via `import ZilGlobal`.
+`INSERT-FILE` directives are replaced with `from <module> import *` for the corresponding module.
 
-出力先には、ZIL ファイルごとのモジュールのほかに、次のファイルが作られます。
+In addition to one module per ZIL file, the following files are created in the output directory:
 
-| ファイル | 内容 |
+| File | Description |
 |---|---|
-| `ZilRuntime.py` | ランタイムの入口 (リポジトリの `runtime/python/` のものをコピー)。生成コードは `from ZilRuntime import *` で読み込む |
-| `zilrt/` | ランタイムの中身 (`context`・`objects`・`tables`・`vocab`・`saves` などのモジュール)。入口の `ZilRuntime.py` が読み込む |
-| `ZilGlobal.py` | 全 ZIL ファイルの `GLOBAL`、`CONSTANT`、トップレベルの `SETG` の宣言 |
-| `zildict.json` | 作品の語彙の一覧 (単語と、動詞・名詞などの出自)。Python 版のランタイムは、辞書の単語を補うのに読む |
-| `zilmap.json` | 生成コードの名前と、元の ZIL の名前・種類・ファイル・行の対応表。ルーチンごとのローカル変数の改名 (`OBJ` → `OBJ_l` など) も載せる |
+| `ZilRuntime.py` | Runtime entry point (copied from `runtime/python/` in the repo). Generated code loads it via `from ZilRuntime import *` |
+| `zilrt/` | Runtime internals (`context`, `objects`, `tables`, `vocab`, `saves`, etc.), loaded by `ZilRuntime.py` |
+| `ZilGlobal.py` | `GLOBAL`, `CONSTANT`, and top-level `SETG` declarations from all ZIL files |
+| `zildict.json` | Game vocabulary list (words and their origins such as verb/noun). Read by the Python runtime to supplement dictionary words |
+| `zilmap.json` | Mapping between generated identifiers and original ZIL names, kinds, files, and lines, including per-routine renamed local variables (e.g., `OBJ` → `OBJ_l`) |
 
-### 元の ZIL へたどる
+### Tracing Back to the Original ZIL
 
-生成コードには、元の ZIL へたどるための情報を残します。
+Generated code retains metadata to trace back to the original ZIL source:
 
-- 定義の前に、元のファイルと行を書きます (`# zil: gverbs.zil:13  <ROUTINE V-VERBOSE ()>`。Lua は `--`)。
-- ZIL のコメント (トップレベルと、ルーチンの本体の文と文の間のもの) を、原文のまま残します (`# ;"V-DIAGNOSE is in ACTIONS.ZIL"`)。
-- マクロを展開した文の直前に、元の呼び出しと定義の場所を書きます (`# macro: <PROB 30> (macros.zil:66) -> expanded`)。
-- ルーチンは ZIL の名前でも登録します (`@ZG.routine("V-VERBOSE")`)。
-- `--zil-source` を付けると、ルーチンの前に ZIL の原文を 1 行ずつコメントにして入れます。原文がそのまま入るので、ライセンスのない作品では、生成物を配布しないときだけ使ってください。
-- MCP サーバーの実行時エラーの表示には、traceback のあとに ZIL のルーチンと位置を並べます (`ZIL call stack: ROUTINE V-TAKE (gverbs.zil:120)`)。Python 版は `zilmap.json` を、Lua 版は `-- zil:` の注記を使います。
+- Original file and line are written before definitions (`# zil: gverbs.zil:13  <ROUTINE V-VERBOSE ()>`; `--` in Lua).
+- ZIL comments (at top level and between statements in routine bodies) are preserved verbatim (`# ;"V-DIAGNOSE is in ACTIONS.ZIL"`).
+- Immediately before expanded macro statements, the original call and definition location are recorded (`# macro: <PROB 30> (macros.zil:66) -> expanded`).
+- Routines are also registered under their ZIL names (`@ZG.routine("V-VERBOSE")`).
+- Passing `--zil-source` inserts the original ZIL lines as comments before each routine. Since this embeds the original source, only use it for unlicensed titles if you do not distribute the generated output.
+- Runtime errors in the MCP server print the ZIL call stack after the traceback (`ZIL call stack: ROUTINE V-TAKE (gverbs.zil:120)`). Python uses `zilmap.json`; Lua uses `-- zil:` annotations.
 
-### グローバル名前空間 (ZG)
+### Global Namespace (ZG)
 
-ZIL では、`INSERT-FILE` で取り込んだ全ファイルの `GLOBAL`、`CONSTANT`、`ROUTINE`、`OBJECT` が 1 つの名前空間になります。
-Python のモジュールは名前空間が別々なので、共有する名前はランタイムの `ZG` オブジェクトの属性として扱います。
+In ZIL, `GLOBAL`, `CONSTANT`, `ROUTINE`, and `OBJECT` across all files included via `INSERT-FILE` share a single namespace.
+Because Python modules have separate namespaces, shared names are accessed as attributes on the runtime's `ZG` object.
 
 ```python
 ZG.SCORE = ZG.SCORE + 5       # <SETG SCORE <+ ,SCORE 5>>
 ZG.PERFORM(ZG.V_TAKE, obj)    # <PERFORM ,V?TAKE .OBJ>
 ```
 
-- `GLOBAL`、`CONSTANT`、トップレベルの `SETG` は `ZilGlobal.py` に集めます。元のモジュールには、宣言をコメントとして残します。
+- `GLOBAL`, `CONSTANT`, and top-level `SETG` are collected into `ZilGlobal.py`. In the original module, the declaration is left as a comment:
 
   ```python
   # GLOBAL LOAD_MAX = 100  ->  ZilGlobal.py
   ```
 
-- `ROUTINE` は `@ZG.routine("ZIL の名前")` で登録します (関数名と ZIL の名前の両方で引ける)。
-- `OBJECT` と `ROOM` は元のモジュールに `ZG._declare_object(...)` として宣言します。
-- 値は最初に参照された時に評価するので、後で定義されるオブジェクトやルーチンを前方参照できます。部屋の出口のように、オブジェクトどうしが循環して参照していても解決できます。
-- `ZG._link()` が、残りの未評価の宣言をまとめて評価します。ゲームを開始する前に呼び出します。
-- `.X` (ローカル変数) は `ZG` を通さず、Python のローカル変数になります。
-- 条件分岐 (`%<COND ...>`) の中の `GLOBAL` と `CONSTANT` は、条件を保つため `ZilGlobal.py` へ移さず、その場に宣言します。
+- `ROUTINE` is registered with `@ZG.routine("ZIL name")` (accessible by both Python function name and ZIL name).
+- `OBJECT` and `ROOM` are declared in their original module with `ZG._declare_object(...)`.
+- Values are evaluated on first reference, allowing forward references to objects or routines defined later, as well as circular references between objects (such as room exits).
+- `ZG._link()` evaluates all remaining unevaluated declarations before the game starts.
+- `.X` (local variables) bypass `ZG` and become Python local variables.
+- `GLOBAL` and `CONSTANT` inside conditionals (`%<COND ...>`) are declared in place rather than moved to `ZilGlobal.py` to preserve the condition.
 
-## 変換の規則
+## Conversion Rules
 
-- ZIL のシンボル名は Python の識別子へ変換します。
-  - 先頭の `.` と `,` (変数参照) は取り除きます。
-  - 末尾の `?` は `_p` にします (例: `FSET?` → `FSET_p`)。
-  - 識別子に使えない文字は `_` にします。
-  - 予約語と衝突する場合は、末尾に `_` を付けます。
-- ZIL ではすべてが式ですが、Python には文と式の区別があります。
-  `COND` や `REPEAT` のように文が必要なフォームは、一時変数 (`_tmp...`) を使って直前の文へ巻き上げます。
-  Lua 版では、関数のローカル変数が 200 個までなので、引数・ローカル変数と合わせて 150 個に収まる分の一時変数だけを名前の付いた変数 (`_tmp1` など) にし、収まらない分は配列の要素 (`_L[31]` など) にします (トップレベルの文の一時変数は、いつも配列の要素です)。
-- `ROUTINE` は Python の関数、`GLOBAL` と `CONSTANT` は `ZilGlobal.py` の宣言、`OBJECT` と `ROOM` は `ZG._declare_object` の宣言へ変換します (前節を参照)。
+- ZIL symbol names are converted to Python identifiers:
+  - Leading `.` and `,` (variable references) are stripped.
+  - Trailing `?` becomes `_p` (e.g., `FSET?` → `FSET_p`).
+  - Characters invalid in identifiers become `_`.
+  - Collisions with reserved keywords get a trailing `_`.
+- In ZIL everything is an expression, whereas Python distinguishes statements and expressions.
+  Forms requiring statements, such as `COND` or `REPEAT`, are hoisted into preceding statements using temporary variables (`_tmp...`).
+  In Lua, because functions are limited to 200 local variables, only temporary variables that fit within 150 locals (combined with parameters and local variables) become named variables (`_tmp1`, etc.), and the rest become array elements (`_L[31]`, etc.; top-level statement temporaries are always array elements).
+- `ROUTINE` converts to a Python function, `GLOBAL` and `CONSTANT` to `ZilGlobal.py` declarations, and `OBJECT` and `ROOM` to `ZG._declare_object` declarations (see previous section).
 
-## ソースコードの構成
+## Source Code Structure
 
-リポジトリの直下には、直接呼び出すスクリプト (`ZilPy.py`・`ZilSetup.py`・`ZilMcp.py`・`ZilMcp.lua`) だけを置きます。変換器の本体は `zilpy/` パッケージで、読み込み (`zilpy/front/`)、コンパイル時の処理 (`zilpy/compiletime/`)、コードの生成 (`zilpy/backend/`) の 3 つに分かれています。ランタイムは `runtime/` にあります。
+Only directly invoked scripts (`ZilPy.py`, `ZilSetup.py`, `ZilMcp.py`, `ZilMcp.lua`) sit at the repository root. The transpiler core lives in the `zilpy/` package, split into frontend (`zilpy/front/`), compile-time processing (`zilpy/compiletime/`), and code generation (`zilpy/backend/`). The runtime lives in `runtime/`.
 
-| ファイル | 内容 |
+| File | Description |
 |---|---|
-| `ZilPy.py` | コマンドラインツール。INSERT-FILE をたどって変換し、出力する |
-| `ZilSetup.py` | 作品の取得・ソースの補正・変換・MCP の登録をまとめて行うメニュー |
-| `zilpy/constants.py` | 定数群 (フォーム名の分類、演算子の対応表など) |
-| `zilpy/front/char_reader.py` | `CharReader`: 行・桁を追跡しながら文字を読み出す |
-| `zilpy/front/lexer.py` | `Lexer`: ソースをトークン列に分割する |
-| `zilpy/front/parser.py` | `Parser`: トークン列から AST を構築する |
-| `zilpy/front/compiler.py` | `ZilCompiler`: ZIL ファイルを読み込み、AST を生成・表示する |
-| `zilpy/front/nodes.py` | AST ノード (`Span`、`Token`、`ZSymbol`、`ZString`、`ZList`、`ZExp`) とヘルパー関数 |
-| `zilpy/compiletime/project.py` | 変換の前に全ファイルを走査して集める情報 (共有名・オブジェクト名・フラグ名など) |
-| `zilpy/compiletime/static_eval.py` | コンパイル時に決まる条件の評価 (`%<COND ...>`、`<GASSIGNED? ZILCH>` の節の選択。`StaticEvaluator`) |
-| `zilpy/compiletime/lowering.py` | AST から AST への変形 (`INC`/`DEC`、`DO`/`MAP-CONTENTS` → `REPEAT`) と、ルーチンの引数リストの解釈 |
-| `zilpy/compiletime/mdl.py` | コンパイル時の MDL 評価器。作品の `DEFMAC` と補助の `DEFINE` を変換時に実行する |
-| `zilpy/compiletime/macro_registry.py` | 作品ごとのマクロの登録と、マクロごとの扱い (展開・組み込み・関数化) の決定 |
-| `zilpy/compiletime/builtin_macros.py` | 共通マクロ 12 個の正規の展開と、作品の定義との比較 |
-| `zilpy/compiletime/macro_functions.py`・`purity.py` | マクロの関数化の判定と、副作用のない式の判定 |
-| `zilpy/compiletime/tell.py` | `DEFMAC TELL` から書式指定子とルーチンの対応表を作る |
-| `zilpy/compiletime/names.py` | 呼び出しの名前の解決 (ゲームの定義・ランタイムの命令) |
-| `zilpy/compiletime/loader.py` | 読み込み時に展開するマクロ |
-| `zilpy/compiletime/lowcore.py` | `LOWCORE` (Z-machine のヘッダーの読み書き) を `GET`・`PUT` などに書き換える |
-| `zilpy/compiletime/zildict.py` | `ZilDict`: 作品の語彙の一覧 (`zildict.json`) |
-| `zilpy/compiletime/errors.py` | `ConversionError`: 変換できない書き方のエラー |
-| `zilpy/compiletime/sourcemap.py` | `ZilMap`: 生成コードの名前と元の ZIL の位置の対応表 (`zilmap.json`) |
-| `zilpy/backend/base.py` | `TranscoderBase`: 両方の変換器に共通の骨組み (`Mode` による文の振り分け、一時変数の巻き上げ、ループの管理) |
-| `zilpy/backend/python.py` | `ZilToPythonTranscoder`: AST を Python ソースへ変換する (Python の文字列の生成) |
-| `zilpy/backend/lua.py` | `ZilToLuaTranscoder`: AST を Lua 5.1 互換ソースへ変換する (Lua の文字列の生成) |
-| `zilpy/backend/runtime_names_*.py` | ランタイムの公開名の一覧 (ローカル変数の改名に使う。ランタイムから機械的に作ったもの) |
-| `zilpy/backend/mode.py` | `Mode`: 生成コードで式の値をどう扱うか (破棄・返す・代入) |
-| `zilpy/backend/global_file.py` | `ZilGlobalFile`: 各ファイルのグローバル宣言を集めて `ZilGlobal.py` を作る |
-| `zilpy/backend/lua_global_file.py` | `ZilLuaGlobalFile`: 各ファイルのグローバル宣言を集めて `ZilGlobal.lua` を作る |
-| `runtime/python/ZilRuntime.py` | Python 版のランタイムの入口 (`from zilrt import *`)。変換のたびに出力先へコピーする |
-| `runtime/python/zilrt/` | Python 版のランタイムの中身: `context` (GameContext・ZG・入出力の差し込み口)・`io` (出力・TELL)・`objects`・`tables`・`vocab` (辞書・構文テーブル・READ)・`instructions`・`builtin_macros` (共通マクロ)・`exits`・`mdl_compat`・`saves` (保存・スナップショット)・`screen`。公開名の分類 (`PUBLIC_NAMES`) は `__init__.py` |
-| `runtime/lua/ZilRuntime.lua`・`runtime/lua/zilrt/` | Lua 版のランタイムの入口と中身 (Python 版と同じ分け方)。入口が、各モジュールを共通の環境 (表) の中で順に読み込む |
-| `ZilMcp.py` | 変換した Python 版ゲームを MCP サーバーとして公開する |
-| `ZilMcp.lua` | 変換した Lua 版ゲームを MCP サーバーとして公開する (コルーチン駆動) |
+| `ZilPy.py` | CLI tool. Follows `INSERT-FILE`, transpiles, and writes output |
+| `ZilSetup.py` | Interactive menu for fetching titles, patching sources, converting, and registering MCP servers |
+| `zilpy/constants.py` | Constants (form classifications, operator mappings, etc.) |
+| `zilpy/front/char_reader.py` | `CharReader`: reads characters while tracking line and column |
+| `zilpy/front/lexer.py` | `Lexer`: splits source into a token stream |
+| `zilpy/front/parser.py` | `Parser`: builds an AST from tokens |
+| `zilpy/front/compiler.py` | `ZilCompiler`: loads ZIL files and builds/prints the AST |
+| `zilpy/front/nodes.py` | AST nodes (`Span`, `Token`, `ZSymbol`, `ZString`, `ZList`, `ZExp`) and helpers |
+| `zilpy/compiletime/project.py` | Pre-conversion scan across all files to collect shared names, object names, flag names, etc. |
+| `zilpy/compiletime/static_eval.py` | Compile-time conditional evaluation (`%<COND ...>`, `<GASSIGNED? ZILCH>` branch selection; `StaticEvaluator`) |
+| `zilpy/compiletime/lowering.py` | AST-to-AST lowering (`INC`/`DEC`, `DO`/`MAP-CONTENTS` → `REPEAT`) and routine parameter list parsing |
+| `zilpy/compiletime/mdl.py` | Compile-time MDL evaluator; executes `DEFMAC` and helper `DEFINE`s during transpilation |
+| `zilpy/compiletime/macro_registry.py` | Per-title macro registration and strategy selection (inline expand, built-in, or function) |
+| `zilpy/compiletime/builtin_macros.py` | Canonical expansions of the 12 common macros and comparison against title definitions |
+| `zilpy/compiletime/macro_functions.py`, `purity.py` | Decides which macros can be functions and checks expression purity |
+| `zilpy/compiletime/tell.py` | Builds the format specifier-to-routine mapping from `DEFMAC TELL` |
+| `zilpy/compiletime/names.py` | Resolves call target names (game definitions vs. runtime instructions) |
+| `zilpy/compiletime/loader.py` | Macros expanded at load time |
+| `zilpy/compiletime/lowcore.py` | Rewrites `LOWCORE` (Z-machine header access) to `GET`, `PUT`, etc. |
+| `zilpy/compiletime/zildict.py` | `ZilDict`: game vocabulary list (`zildict.json`) |
+| `zilpy/compiletime/errors.py` | `ConversionError`: errors for unsupported constructs |
+| `zilpy/compiletime/sourcemap.py` | `ZilMap`: mapping between generated names and original ZIL locations (`zilmap.json`) |
+| `zilpy/backend/base.py` | `TranscoderBase`: shared framework for both backends (`Mode` dispatch, temp hoisting, loop management) |
+| `zilpy/backend/python.py` | `ZilToPythonTranscoder`: transpiles AST to Python source |
+| `zilpy/backend/lua.py` | `ZilToLuaTranscoder`: transpiles AST to Lua 5.1-compatible source |
+| `zilpy/backend/runtime_names_*.py` | Public runtime name lists (auto-generated from the runtime, used for local variable renaming) |
+| `zilpy/backend/mode.py` | `Mode`: how an expression's value is used in generated code (discard, return, assign) |
+| `zilpy/backend/global_file.py` | `ZilGlobalFile`: collects global declarations from each file into `ZilGlobal.py` |
+| `zilpy/backend/lua_global_file.py` | `ZilLuaGlobalFile`: collects global declarations from each file into `ZilGlobal.lua` |
+| `runtime/python/ZilRuntime.py` | Python runtime entry point (`from zilrt import *`), copied to output on each conversion |
+| `runtime/python/zilrt/` | Python runtime internals: `context` (GameContext, ZG, I/O hooks), `io` (output, TELL), `objects`, `tables`, `vocab` (dictionary, syntax tables, READ), `instructions`, `builtin_macros` (common macros), `exits`, `mdl_compat`, `saves` (save/snapshot), `screen`. `PUBLIC_NAMES` is in `__init__.py` |
+| `runtime/lua/ZilRuntime.lua`, `runtime/lua/zilrt/` | Lua runtime entry point and internals (same structure as Python). Entry point loads each module sequentially into a shared environment table |
+| `ZilMcp.py` | Exposes a converted Python game as an MCP server |
+| `ZilMcp.lua` | Exposes a converted Lua game as an MCP server (coroutine-driven) |
 
-### 処理の流れ
-
-```
-ZIL ソース
-  → CharReader → Lexer → Parser              (front/compiler.py の ZilCompiler.read_zil_file。読み込み時のマクロは compiletime/loader.py)
-  → AST (ZNode のリスト)
-  → 全ファイルを走査して、名前とマクロを集める    (ZilPy.ProjectBuilder.scan: compiletime/project.py・macro_registry.py)
-  → マクロごとの扱いを決める                    (MacroRegistry.finalize: 評価器 mdl.py での展開、共通マクロの比較、関数化の判定)
-  → ZilToPythonTranscoder / ZilToLuaTranscoder (static_eval.py で %<COND> の節を選び、lowering.py で変形し、Mode に応じて文を生成)
-  → 出力先: モジュール + ZilGlobal + zilmap.json + zildict.json + ランタイム (ZilRuntime と zilrt/ をコピー)
-```
-
-変換の前に、`INSERT-FILE` をたどって全ファイルを走査し、`ROUTINE`、`GLOBAL`、`OBJECT` などの名前と、`DEFMAC` を集めます。
-別のファイルで定義される名前を `ZG.NAME` として正しく参照するためと、マクロの扱いを全ファイルを見てから決めるためです。
-
-依存の向きは次のとおりで、循環参照はありません。
+### Processing Pipeline
 
 ```
-zilpy.constants → zilpy.front.nodes → zilpy.compiletime の基本 (static_eval・loader・project・lowering・mdl・names・purity)
-                                    → zilpy.compiletime のマクロ (builtin_macros・macro_functions・tell) → macro_registry
-zilpy.front.char_reader → lexer → parser → compiler (compiletime.loader も使う)
-                                    (builtin_macros は、共通マクロの正規の定義を front.compiler で読む)
-backend.mode・global_file・lua_global_file・zilpy.compiletime → zilpy.backend.base → zilpy.backend.python / lua
+ZIL source
+  → CharReader → Lexer → Parser              (ZilCompiler.read_zil_file in front/compiler.py; load-time macros in compiletime/loader.py)
+  → AST (list of ZNode)
+  → Scan all files to collect names & macros (ZilPy.ProjectBuilder.scan: compiletime/project.py, macro_registry.py)
+  → Decide handling per macro                (MacroRegistry.finalize: mdl.py expansion, common macro comparison, function eligibility)
+  → ZilToPythonTranscoder / ZilToLuaTranscoder (static_eval.py picks %<COND> branches, lowering.py transforms AST, Mode emits statements)
+  → Output: modules + ZilGlobal + zilmap.json + zildict.json + runtime (copies ZilRuntime and zilrt/)
+```
+
+Before conversion, ZilPy scans all files via `INSERT-FILE` to collect names (`ROUTINE`, `GLOBAL`, `OBJECT`, etc.) and `DEFMAC` definitions.
+This allows cross-file names to be referenced as `ZG.NAME` and macro strategies to be decided after seeing the whole project.
+
+Dependencies flow strictly in one direction with no circular imports:
+
+```
+zilpy.constants → zilpy.front.nodes → zilpy.compiletime core (static_eval, loader, project, lowering, mdl, names, purity)
+                                    → zilpy.compiletime macros (builtin_macros, macro_functions, tell) → macro_registry
+zilpy.front.char_reader → lexer → parser → compiler (also uses compiletime.loader)
+                                    (builtin_macros reads canonical common macro definitions via front.compiler)
+backend.mode, global_file, lua_global_file, zilpy.compiletime → zilpy.backend.base → zilpy.backend.python / lua
                                     zilpy.backend.runtime_names_* ↗
-ZilPy.py (コマンドライン) → 上のすべて
+ZilPy.py (CLI) → all of the above
 ```
 
-変換器はランタイム (`runtime/`) を import しません。
+The transpiler never imports the runtime (`runtime/`).
 
-## リポジトリの内容
+## Repository Contents
 
-| パス | 内容 |
+| Path | Description |
 |---|---|
-| `ZilSetup.py` | 作品の取得・ソースの補正・変換をまとめて行うメニュー (「ほかの Infocom 作品を変換する」) |
-| `ZilPy.py`・`ZilMcp.py`・`ZilMcp.lua`・`zilpy/`・`runtime/` | 変換器・MCP サーバー・ランタイム (前節) |
-| `zork1/`、`zork2/`、`zork3/` | Zork I・II・III の ZIL ソース (historicalsource から取得。MIT ライセンス) |
-| `out/zork1/`、`out/zork2/`、`out/zork3/` | Zork I・II・III の Python 版の変換結果 (元の `LICENSE` を同梱) |
-| `lua/zork1/`、`lua/zork2/`、`lua/zork3/` | Zork I・II・III の Lua 版の変換結果 (元の `LICENSE` を同梱) |
-| `docs/playthroughs/` | Zork I・II・III およびほかの Infocom 作品の攻略メモと構造の解説 (後述) |
-| `docs/refactoring-decisions.md` | 2026 年 11 月の変換器とランタイムの作り直しで決めたことと、その理由 |
-| `.mcp.json` | Claude Code 用の MCP サーバーの登録 (27 作品 × Python 版・Lua 版) |
-| `tools/lua_lupa.py` | lua のない環境で、lupa を使って Lua 版を実行するスクリプト |
+| `ZilSetup.py` | Interactive menu for fetching, patching, and converting titles ("Converting Other Infocom Titles") |
+| `ZilPy.py`, `ZilMcp.py`, `ZilMcp.lua`, `zilpy/`, `runtime/` | Transpiler, MCP servers, and runtime (previous section) |
+| `zork1/`, `zork2/`, `zork3/` | ZIL sources for Zork I, II, and III (from historicalsource, MIT License) |
+| `out/zork1/`, `out/zork2/`, `out/zork3/` | Python conversion outputs for Zork I, II, and III (with original `LICENSE`) |
+| `lua/zork1/`, `lua/zork2/`, `lua/zork3/` | Lua conversion outputs for Zork I, II, and III (with original `LICENSE`) |
+| `docs/playthroughs/` | Walkthrough notes and architecture docs for Zork I, II, III and other Infocom titles (see below) |
+| `docs/refactoring-decisions.md` | Design decisions and rationale from the November 2026 transpiler & runtime rewrite |
+| `.mcp.json` | MCP server registrations for Claude Code (27 titles × Python & Lua) |
+| `tools/lua_lupa.py` | Script to run Lua versions using `lupa` on systems without `lua` |
 
-Zork I・II・III のソースは、2025 年 11 月に MIT ライセンスで公開されたものです (各フォルダーの `LICENSE`)。
+The Zork I, II, and III sources were released under the MIT License in November 2025 (`LICENSE` in each folder).
 
 ```powershell
 python ZilPy.py -d out\zork1 zork1\zork1.zil
@@ -298,64 +306,64 @@ python ZilPy.py -d out\zork2 zork2\zork2.zil
 python ZilPy.py -d out\zork3 zork3\zork3.zil
 ```
 
-### ほかの Infocom 作品を変換する
+### Converting Other Infocom Titles
 
-GitHub の [historicalsource](https://github.com/historicalsource) には、ほかの Infocom 作品の ZIL ソースも公開されています。ただし、MIT ライセンスが付いているのは Zork I・II・III だけで、ほかの作品にはライセンスがありません。手元で変換して遊ぶことはできますが、ソースや変換結果を再配布しないでください。
+ZIL sources for other Infocom titles are also available on GitHub at [historicalsource](https://github.com/historicalsource). However, only Zork I, II, and III carry the MIT License; the other titles have no license. You can convert and play them locally, but do not redistribute the sources or converted outputs.
 
-#### ZilSetup.py で導入する
+#### Installing with ZilSetup.py
 
 ```powershell
 python ZilSetup.py
 ```
 
-メニューから作品と出力言語 (Python・Lua・両方) を選びます。`git` は要りません。ダウンロードにはネットワーク接続が必要です。
+Select titles and output language (Python, Lua, or Both) from the menu. `git` is not required; network access is needed for downloading.
 
-| 入力 | 選ぶ作品 |
+| Input | Selection |
 |---|---|
-| `5`、`1,3,5-8` | 番号で指定した作品 |
-| `all` | すべての作品 |
-| `p` | `needs patch` (補正が未適用) と表示された作品すべて |
-| `z` | Zork I・II・III。確認なしで両言語を作り直す |
-| `q` | 何もせずに終了する |
+| `5`, `1,3,5-8` | Titles by number |
+| `all` | All titles |
+| `p` | All titles marked `needs patch` |
+| `z` | Zork I, II, and III (rebuilds both languages without confirmation) |
+| `q` | Quit without doing anything |
 
-選んだ作品ごとに、次の処理を行います。
+For each selected title, `ZilSetup.py` performs:
 
-1. ソースがなければ、ZIP をダウンロードして展開する (動作を確認したコミットに固定しています)
-2. ソースの補正を適用する (「原作ソースの補正」を参照)
-3. 変換して、起動できることを確認する。変換済みの言語がほかにあれば、それも作り直す
-4. ソースのフォルダーに `LICENSE` があれば、変換結果にコピーする
-5. Zork 以外の作品は、`.gitignore`・`.mcp.json` に登録する
+1. Downloads and extracts the ZIP if the source is missing (pinned to a verified commit)
+2. Applies source patches (see "Original Source Patches")
+3. Converts the title and runs a startup check; if another target language is already built, rebuilds it as well
+4. Copies `LICENSE` to the output folder if present in the source folder
+5. Registers non-Zork titles in `.gitignore` and `.mcp.json`
 
-取得済みのソースは上書きしません。補正がまだの箇所だけを書き直します。Zork I・II・III の変換結果やソースのフォルダーを削除した場合は、`z` で戻せます。
+Existing sources are not overwritten; only unpatched sections are updated. If you delete the Zork I, II, or III outputs or source folders, `z` restores them.
 
-#### 画面の表示
+#### Console Messages
 
-`ZilSetup.py` の表示は英語です。主な表示の意味は次のとおりです。
+`ZilSetup.py` displays messages in English. Main statuses:
 
-| 表示 | 意味 |
+| Message | Meaning |
 |---|---|
-| `Select games to install` | 導入する作品を選んでください |
-| `[built: python/lua]` | その言語に変換済み |
-| `[not built]` | 同梱の作品の変換結果がない |
-| `[source downloaded]` | ソースは取得済みで、まだ変換していない |
-| `[needs patch]` | ソースの補正が未適用 |
-| `Output language: 1. Python  2. Lua  3. Both` | 出力する言語を番号で選びます (Enter だけなら Python) |
-| `Continue? [y/N]` | 続けるなら `y` を入力します |
-| `Source found (not downloading)` | 取得済みのソースを使います |
-| `Downloading:` | ソースをダウンロードしています |
-| `Patched <ファイル>:` | ソースを補正しました |
-| `Warning: ... is not as expected; not patched` | ファイルが想定と違う内容なので、補正しませんでした。手で変更していないか確認してください |
-| `Converting` | 変換しています |
-| `Copied license:` | ライセンスのファイルを変換結果にコピーしました |
-| `Startup check ...: OK` / `skipped` | 起動の確認に成功 / Lua の実行環境がないので省略 |
-| `Added to <ファイル>:` | MCP サーバーを登録しました |
-| `Done: N succeeded, M failed` | 成功した作品と失敗した作品の数 |
-| `Failed:` | その作品は失敗しました。続けて表示する内容を確認してください |
-| `... has other contents. Move it away and run again` | 作品のフォルダーに別の内容があります。移動してから実行し直してください |
+| `Select games to install` | Choose titles to install |
+| `[built: python/lua]` | Already converted to that language |
+| `[not built]` | Bundled title has no converted output |
+| `[source downloaded]` | Source downloaded, not yet converted |
+| `[needs patch]` | Source patches not yet applied |
+| `Output language: 1. Python  2. Lua  3. Both` | Select output language by number (Enter defaults to Python) |
+| `Continue? [y/N]` | Enter `y` to proceed |
+| `Source found (not downloading)` | Using existing source |
+| `Downloading:` | Downloading source |
+| `Patched <file>:` | Applied patch to source |
+| `Warning: ... is not as expected; not patched` | File contents differed from expected; skipped patching. Check for manual edits |
+| `Converting` | Transpiling |
+| `Copied license:` | Copied license file to output |
+| `Startup check ...: OK` / `skipped` | Startup check passed / skipped because Lua runtime is unavailable |
+| `Added to <file>:` | Registered MCP server |
+| `Done: N succeeded, M failed` | Number of succeeded and failed titles |
+| `Failed:` | That title failed; check the details printed below |
+| `... has other contents. Move it away and run again` | The title folder contains unexpected files; move them aside and re-run |
 
-#### 手動で変換する
+#### Manual Conversion
 
-Deadline の例です。
+Example with Deadline:
 
 ```powershell
 git clone https://github.com/historicalsource/deadline.git deadline
@@ -364,10 +372,10 @@ cd out\deadline
 python deadline.py
 ```
 
-- 手動で変換すると、「原作ソースの補正」はかかりません。
-- メインの ZIL ファイルは、たいてい作品名と同じ名前 (`deadline.zil` など) です。違う作品は次のとおりです。
+- Manual conversion does not apply "Original Source Patches".
+- The main ZIL file usually matches the title name (e.g., `deadline.zil`). Exceptions:
 
-  | 作品 | ファイル | 作品 | ファイル |
+  | Title | File | Title | File |
   |---|---|---|---|
   | A Mind Forever Voyaging | `s5.zil` | Lurking Horror | `h1.zil` |
   | Ballyhoo | `m4.zil` | Nord and Bert | `j3.zil` |
@@ -375,155 +383,155 @@ python deadline.py
   | Hitchhiker's Guide | `s4.zil` | Spellbreaker | `z6.zil` |
   | Hollywood Hijinx | `hijinx.zil` | Stationfall | `s6.zil` |
 
-- 取得したソース (`deadline/`) と変換結果 (`out/deadline/`・`lua/deadline/`) は、`.gitignore` に追加して、誤ってコミットしないようにしてください。
-- MCP サーバーは `python ZilMcp.py out/deadline` のように起動します。メインの ZIL ファイルが作品名と違う作品は、`--entry <起動モジュール名>` を付けます (登録ファイルでは指定してあります)。
+- Add downloaded sources (`deadline/`) and converted outputs (`out/deadline/`, `lua/deadline/`) to `.gitignore` so you don't commit them accidentally.
+- Launch the MCP server with `python ZilMcp.py out/deadline`. For titles whose main ZIL file differs from the title name, pass `--entry <module_name>` (already configured in `.mcp.json`).
 
-Zork I・II・III 以外の 24 作品についても、手元で変換した Python 版・Lua 版でクリアまで動作を確認しています (「既知の制限」を参照)。
+All 24 titles besides Zork I, II, and III have also been verified locally to play through to completion on both Python and Lua targets (see "Known Limitations").
 
-### 攻略メモと構造の解説
+### Walkthroughs and Architecture Docs
 
-`docs/playthroughs/` には、動作を確認した 27 作品 (「既知の制限」の一覧) をクリアしたときの資料と、まだ変換に対応していない Sherlock: The Riddle of the Crown Jewels の資料があります。**ゲームの解き方がすべて書かれているので、自分で解きたい人は読まないでください。**
+`docs/playthroughs/` contains walkthrough notes for the 27 verified titles (listed under "Known Limitations") as well as Sherlock: The Riddle of the Crown Jewels (not yet supported for conversion). **Because these contain full solutions, do not read them if you want to solve the games yourself.**
 
-| ファイル | 内容 |
+| File | Description |
 |---|---|
-| `*-guide.md` (`zork1-guide.md` など) | LLM 等が攻略する際の参考資料としてまとめた攻略メモ |
-| `*-architecture.md` (`zork1-architecture.md` など) | 作品の内部構造 (パーサー・時計・得点・詰みなど) の解説。位置は元の ZIL ソースの `ファイル:行` で示す |
+| `*-guide.md` (e.g., `zork1-guide.md`) | Walkthrough notes compiled as reference material for LLMs and players |
+| `*-architecture.md` (e.g., `zork1-architecture.md`) | Internal structure docs (parser, clock, scoring, softlocks, etc.) referencing `file:line` in the original ZIL source |
 
-Zork I・II・III 以外の作品の資料は、攻略メモと構造の解説だけです。これらの作品のソースと変換結果はリポジトリに含めていません。構造の解説の `ファイル:行` は、historicalsource で公開されている元の ZIL ソースの位置なので、原本と並べて読めます。
+For titles other than Zork I, II, and III, only walkthrough notes and architecture docs are included; their sources and converted outputs are not in this repository. The `file:line` references in architecture docs point to the original ZIL sources published on historicalsource so you can read them side by side.
 
-## コンパイル時の処理
+## Compile-Time Processing
 
-ZIL では、コンパイラがコンパイル時に MDL のコードを実行して、コードを展開します。ZilPy は、その一部を変換時に処理します。
+In ZIL, the compiler executes MDL code at compile time to expand code. ZilPy handles a subset of this during transpilation.
 
-- `%<COND ...>` のうち、`<==? ,ZORK-NUMBER 1>` のように、コンパイル時に決まる値の比較だけで書かれたものは、変換時に評価して、選ばれた節だけを出力します。`<COND %<COND ...> ...>` のように、節そのものをコンパイル時に選ぶ書き方にも対応しています。
-- トップレベルの `<SETG NAME 整数>` が、コンパイル時に決まる値になります。
-- 作品の `DEFMAC` と、それが呼ぶ補助の `DEFINE` (`MULTIFROB` など) は、変換時に MDL の評価器 (`zilpy/compiletime/mdl.py`) で作品の定義どおりに実行して展開します。展開した文の直前には `# macro: <呼び出し> (定義の場所) -> expanded` の注記を、`DEFMAC` の位置には元の定義の原文のコメントを出力します (`--no-macro-comments` で消せます)。
-- 関数にしても動きが同じになるマクロ (`PROB`、`DISABLE` など) は、作品の定義から関数を作って `DEFMAC` の位置に出力し、呼び出しを関数の呼び出しにします (`--no-macro-functions` で、すべてその場で展開します)。
-- 多くの作品が同じ意味に定義している共通マクロ 12 個は、ランタイムの組み込みを使います (次の節)。
-- `TELL` は展開せず、`TELL(...)` の形のまま出力します。書式指定子とルーチンの対応は、作品の `DEFMAC TELL` を評価器で展開して作ります。
-- マクロごとの扱いは `ZilPy.py --macro-report FILE` で一覧にできます。
-- 同じ名前の `ROUTINE` があるマクロは、`ROUTINE` のほうを呼びます (Zork II の `ROOM?`)。
-- `ASSIGNED?` は、省略可能な引数が `None` かどうかの判定に変換します。
-- ファイルの取り込み用のマクロ (一部の作品で使われる `<DEFINE IFILE (STR) <INSERT-FILE .STR T>>` と、それを使う `<IFILE "PARSER" T>`) は、`INSERT-FILE` に置き換えます。マクロの定義と、`<OR <GASSIGNED? X> ...>` の形のコンパイル時の分岐、ビルド用の指示 (`ENDLOAD`、`GC`、`GC-MON`) は取り除きます。
-- ZIL のローカル変数が、ランタイムの関数・定数と同じ名前の場合 (例: `LOC`、`C`) は、変数名の末尾に `_l` を付けます。ZIL では変数 `.LOC` と関数 `<LOC>` は別の名前空間にあるためです。
-- 宣言がないのに参照されるローカル変数 (原典の誤記) は、ルーチンの先頭で 0 に初期化します。コンパイラが値 0 として通すのと同じ扱いです。
-- テーブルに書かれた、どこにも定義がないアトムは 0 にします。
-- マクロの補助用に `DEFINE` された関数 (`MULTIFROB` など、MDL でしか動かないもの) は、生成コードには変換しません (評価器が変換時に実行し、原文をコメントで残します)。
-- コンパイラが定義する記号定数は、種類によって次のように扱います。
-  - プロパティ名 (`P?ACTION` は `'ACTION'`)、単語 (`W?NORTH` は `'north'`)、フラグ (`OPENBIT` は `'OPENBIT'`) は、名前を表す文字列です。
-  - 品詞 (`PS?VERB`、`P1?VERB` など) は、ランタイムの定数 (`PS_VERB`、`P1_VERB`) です。
-  - 構文の宣言で番号が決まるもの (`V?TAKE`、`ACT?WALK`、`PR?THROUGH`、`A?RED`) は、ランタイムの `SYMBOL('V?TAKE')` の呼び出しです。
+- `%<COND ...>` blocks written purely with compile-time value comparisons (e.g., `<==? ,ZORK-NUMBER 1>`) are evaluated at transpilation time, emitting only the selected branch. Selecting `COND` clauses at compile time (`<COND %<COND ...> ...>`) is also supported.
+- Top-level `<SETG NAME integer>` becomes a compile-time constant value.
+- Game `DEFMAC`s and helper `DEFINE`s they call (such as `MULTIFROB`) are executed at transpilation time by the MDL evaluator (`zilpy/compiletime/mdl.py`) according to the game's definitions. Expanded statements are preceded by `# macro: <call> (def_location) -> expanded`, and `DEFMAC` sites retain the original definition as a comment (suppressible with `--no-macro-comments`).
+- Macros whose behavior is identical when turned into functions (such as `PROB` and `DISABLE`) are emitted as functions at the `DEFMAC` site, and call sites become function calls (`--no-macro-functions` inlines all of them instead).
+- 12 common macros that share the same meaning across most titles use runtime built-ins (next section).
+- `TELL` is not expanded; it is emitted in `TELL(...)` form. The mapping from format specifiers to routines is built by expanding the game's `DEFMAC TELL` in the evaluator.
+- Macro handling per title can be listed with `ZilPy.py --macro-report FILE`.
+- When a macro shares its name with a `ROUTINE`, the `ROUTINE` is called (e.g., `ROOM?` in Zork II).
+- `ASSIGNED?` is converted to checking whether an optional parameter is not `None`.
+- File-inclusion macros (`<DEFINE IFILE (STR) <INSERT-FILE .STR T>>` and `<IFILE "PARSER" T>` used in some titles) are replaced with `INSERT-FILE`. The macro definition, `<OR <GASSIGNED? X> ...>` compile-time guards, and build directives (`ENDLOAD`, `GC`, `GC-MON`) are stripped.
+- When a ZIL local variable shares a name with a runtime function or constant (e.g., `LOC`, `C`), `_l` is appended to the variable name, because `.LOC` and `<LOC>` live in separate namespaces in ZIL.
+- Local variables referenced without declaration (typos in original sources) are initialized to `0` at the top of the routine, matching the original compiler's behavior.
+- Undefined atoms inside tables become `0`.
+- Helper functions defined with `DEFINE` for macros (such as `MULTIFROB`, which only run in MDL) are not transpiled into generated code (the evaluator runs them at transpilation time and preserves the original source as comments).
+- Compiler-defined symbolic constants are handled by kind:
+  - Property names (`P?ACTION` → `'ACTION'`), words (`W?NORTH` → `'north'`), and flags (`OPENBIT` → `'OPENBIT'`) become strings representing their names.
+  - Parts of speech (`PS?VERB`, `P1?VERB`, etc.) become runtime constants (`PS_VERB`, `P1_VERB`).
+  - Values numbered by syntax declarations (`V?TAKE`, `ACT?WALK`, `PR?THROUGH`, `A?RED`) become runtime calls to `SYMBOL('V?TAKE')`.
 
-### 共通マクロ
+### Common Macros
 
-次の 12 個のマクロは、定義する作品のほとんどで同じ意味なので、ランタイムに組み込みの関数として用意しています。変換するときに、作品の定義を評価器で試しの引数に対して展開し、組み込みの展開と同じになるかを確かめます。同じなら組み込みを呼び、違えば、作品の定義から同じ名前の関数を作って組み込みを上書きします (可変長の引数のマクロは、引数の数ごとに関数を作ります。`RFATAL` は、その場で展開します)。
+The following 12 macros share the same meaning in almost every title that defines them, so they are provided as runtime built-in functions. During transpilation, ZilPy expands each title's definition against test arguments in the evaluator to verify it matches the built-in. If it matches, the built-in is called; if it differs, a function with the same name is generated from the title's definition to shadow the built-in (variadic macros generate one function per arity; `RFATAL` is expanded inline).
 
-| マクロ | 組み込み | 意味 (元の定義を展開した結果) | 定義する作品 (27 作品のうち) |
+| Macro | Built-in | Meaning (expanded from original definition) | Titles defining it (out of 27) |
 |---|---|---|---|
-| `VERB?` | `VERB_p` | `PRSA` が `V?名前` のどれかに等しい | 26 |
-| `PRSO?` / `PRSI?` | `PRSO_p` / `PRSI_p` | `PRSO` (`PRSI`) が引数のどれかに等しい | 19 |
-| `ROOM?` | `ROOM_p` | `HERE` が引数のどれかに等しい | 17。Zork II と Starcross は同じ名前の `ROUTINE` を呼ぶ |
-| `BSET` / `BCLEAR` / `BSET?` | `BSET` / `BCLEAR` / `BSET_p` | フラグを `FSET` / `FCLEAR` で並べる、`FSET?` を `OR` でつなぐ | 14。どの作品からも呼ばれていない |
+| `VERB?` | `VERB_p` | `PRSA` equals any of `V?name` | 26 |
+| `PRSO?` / `PRSI?` | `PRSO_p` / `PRSI_p` | `PRSO` (`PRSI`) equals any of the arguments | 19 |
+| `ROOM?` | `ROOM_p` | `HERE` equals any of the arguments | 17. Zork II and Starcross call a `ROUTINE` of the same name |
+| `BSET` / `BCLEAR` / `BSET?` | `BSET` / `BCLEAR` / `BSET_p` | Chains `FSET` / `FCLEAR` on flags, or `OR`s `FSET?` | 14. Not called by any title |
 | `OPENABLE?` | `OPENABLE_p` | `<OR <FSET? .OBJ ,DOORBIT> <FSET? .OBJ ,CONTBIT>>` | 17 |
 | `FLAMING?` | `FLAMING_p` | `<AND <FSET? .OBJ ,FLAMEBIT> <FSET? .OBJ ,ONBIT>>` | 8 |
 | `ABS` | `ABS` | `<COND (<L? .NUM 0> <- 0 .NUM>) (T .NUM)>` | 16 |
-| `ENABLE` | `ENABLE` | `<PUT .INT ,C-ENABLED? 1>` | 20。Bureaucracy だけ定義が違う (どこからも呼ばれていない) |
-| `RFATAL` | (`return` M-FATAL) | ルーチンから `M-FATAL` の値 (多くの作品は 2) を返す | 25。Plundered Hearts と Stationfall は `<PUSH 8>` と定義しているので、その場で展開する |
+| `ENABLE` | `ENABLE` | `<PUT .INT ,C-ENABLED? 1>` | 20. Bureaucracy defines it differently (unused) |
+| `RFATAL` | (`return` M-FATAL) | Returns `M-FATAL` (2 in most titles) from the routine | 25. Plundered Hearts and Stationfall define `<PUSH 8>` and expand inline |
 
-組み込みの `RFATAL` は、作品の定数 `M-FATAL` の値を返します (`M-FATAL` がなければ 2)。Nord and Bert は、`RFATAL` の定義がある `misc.zil` を読み込まず、`M-FATAL` が 8 なので、8 を返します (コンパイル済みの `j3.z4` の動作と合うことを確認しました)。
+The built-in `RFATAL` returns the title's `M-FATAL` constant (defaulting to 2 if undefined). Nord and Bert does not load `misc.zil` (where `RFATAL` is defined) and has `M-FATAL` = 8, so it returns 8 (verified against the compiled `j3.z4` behavior).
 
-`PROB` (確率の判定の `>=` と `>` が作品ごとに違う)、`DISABLE` (AMFV だけ `C-RTN` を使う)、`TELL` (書式指定子が作品ごとに違う) は、作品ごとに定義が違うので組み込みにせず、作品の定義から展開します。
+`PROB` (uses `>=` vs `>` differently per title), `DISABLE` (AMFV uses `C-RTN`), and `TELL` (format specifiers vary per title) differ across titles, so they are not built-ins and are expanded from each title's definition.
 
-## 辞書と構文テーブル
+## Dictionary and Syntax Tables
 
-ZIL のパーサー (`gparser.zil`) は、コンパイラが作る辞書と構文テーブルを前提にしています。ZilPy はランタイムの `zilrt/vocab.py` (Lua 版は `zilrt/vocab.lua`) で、これを再現します。
+The ZIL parser (`gparser.zil`) relies on dictionary and syntax tables generated by the compiler. ZilPy reproduces these in `zilrt/vocab.py` (and `zilrt/vocab.lua` for Lua).
 
-| ZIL の宣言 | ランタイムでの再現 |
+| ZIL Declaration | Runtime Reproduction |
 |---|---|
-| `SYNTAX`、`SYNONYM`、`BUZZ`、`DIRECTIONS` | 宣言を記録し、最初に必要になった時に番号を割り当てる |
-| オブジェクトの `SYNONYM`、`ADJECTIVE` | 名詞と形容詞として辞書に登録し、プロパティを単語・番号のテーブルにする |
-| 辞書の単語 | `Word` クラス。`GETB` で品詞と値を読める。バージョン 3 の配置 (`P-PSOFF` が 4) では先頭 6 文字を区別し、品詞は 4 バイト目、値は 5・6 バイト目。バージョン 4 以降の配置 (`P-PSOFF` が 6) では先頭 9 文字を区別し、品詞は 6 バイト目、値は 7・8 バイト目 |
-| `VERBS` | 動詞ごとの構文テーブル。1 エントリ 8 バイト (オブジェクト数、前置詞 2 つ、FIND フラグ 2 つ、位置指定 2 つ、アクション番号) |
-| `ACTIONS`、`PREACTIONS` | アクション番号ごとの `V-NAME`、`PRE-NAME` ルーチンの表 |
-| `PREPOSITIONS` | 前置詞の単語と番号の表 |
-| 部屋の出口 | 出口の種類を `PTSIZE` で区別する Z-machine の形式のテーブル (`UEXIT`、`NEXIT`、`FEXIT`、`CEXIT`、`DEXIT`)。部屋を 1 バイトで持つ配置 (`UEXIT` が 1) と、ワードで持つ配置 (`UEXIT` が 2。Trinity、AMFV) に対応 |
-| `<ITABLE BYTE n>` | 先頭に要素数 `n` のバイトを持つテーブル (入力バッファ用)。要素はワード |
+| `SYNTAX`, `SYNONYM`, `BUZZ`, `DIRECTIONS` | Records declarations and assigns numbers on first use |
+| Object `SYNONYM`, `ADJECTIVE` | Registers nouns and adjectives in the dictionary and builds word/number property tables |
+| Dictionary words | `Word` class; part of speech and value readable via `GETB`. Version 3 layout (`P-PSOFF` = 4) distinguishes 6 leading chars, with POS at byte 4 and value at bytes 5–6. Version 4+ layout (`P-PSOFF` = 6) distinguishes 9 leading chars, with POS at byte 6 and value at bytes 7–8 |
+| `VERBS` | Per-verb syntax table: 8 bytes per entry (object count, 2 prepositions, 2 FIND flags, 2 location masks, action number) |
+| `ACTIONS`, `PREACTIONS` | Tables of `V-NAME` and `PRE-NAME` routines indexed by action number |
+| `PREPOSITIONS` | Table of preposition words and numbers |
+| Room exits | Z-machine-format tables distinguishing exit types by `PTSIZE` (`UEXIT`, `NEXIT`, `FEXIT`, `CEXIT`, `DEXIT`). Supports both 1-byte room layouts (`UEXIT` = 1) and word room layouts (`UEXIT` = 2: Trinity, AMFV) |
+| `<ITABLE BYTE n>` | Table with element count `n` in the leading byte (for input buffers); elements are words |
 
-`VERBS` などは、ゲームのソースに定義がないグローバルです。`ZG` が最初に参照された時に作ります。
+Globals such as `VERBS` are not declared in the game source; `ZG` creates them on first reference.
 
-## 既知の制限
+## Known Limitations
 
-- 対象 27 作品はすべて、変換後の **Python 版** と **Lua 版** の両方でエンディングまでクリアできることを確認しました (攻略の手順は `docs/playthroughs/` を参照)。乱数で展開が変わる作品 (Starcross、Cutthroats など) では、同じ手順でいつもクリアできるとは限りません。
-  - **Zork I:** 350/350 点 (Python: 385 手 / Lua: 397 手)
-  - **Zork II:** 400/400 点 (Python: 334 手 / Lua: 395 手)
-  - **Zork III:** 7/7 点 (Python: 230 手 / Lua: 228 手)
-  - **A Mind Forever Voyaging (AMFV):** Part I〜III・Epilogue 完走 (`ACKNOWLEDGEMENTS` 到達)
-  - **Deadline:** 事件解決 (9/5 有罪判決の手紙)
-  - **Enchanter:** 400/400 点 (Python: 262 手 / Lua: 261 手)
-  - **The Hitchhiker's Guide to the Galaxy:** 400/400 点 (Python: 400 ターン / Lua: 394 ターン)
-  - **The Lurking Horror:** 100/100 点 (`President of the Institute`, Python: 538 ターン / Lua: 289 コマンド)
-  - **Moonmist:** 事件解決 (Red バリエーション・逮捕エンド到達, Python・Lua ともに 129 コマンド)
-  - **Planetfall:** 80/80 点 (`Galactic Overlord`)
-  - **Sorcerer:** 400/400 点 (Python: 396 手 / Lua: 396 手)
-  - **Spellbreaker:** 600/600 点 (Python: 589 手 / Lua: 591 手)
-  - **Stationfall:** 80/80 点 (`Intergalactic Mega-Hero`, Python: 412 コマンド / Lua: 438 コマンド)
-  - **Suspended:** 129 サイクル・被害 29,000 (`Ranking: 1`, Python・Lua ともに 114 コマンド)
-  - **Trinity:** 100/100 点 (Python: 419 手 / Lua: 427 手)
-  - **The Witness:** 事件解決 (モニカ逮捕・有罪判決 + 作者サマリー, Python: 31 コマンド / Lua: 29 コマンド)
-  - **Ballyhoo:** 200/200 点
-  - **Bureaucracy:** 21/21 点 (`Bureaucrat`。銀行からの謝罪の手紙)
-  - **Cutthroats:** 250/250 点 (`rich diver`)
-  - **Hollywood Hijinx:** 150/150 点
-  - **Infidel:** 400/400 点
-  - **Nord and Bert Couldn't Make Head or Tail of It:** 7 章すべてを満点で解き、最終章 14/14 点 (`Key to the City`)
-  - **Plundered Hearts:** 25/25 点
-  - **Seastalker:** 75/100 点で Thorpe の Sea Cat を倒すエンディング
-  - **Starcross:** 400/400 点 (`Galactic Overlord`)
-  - **Suspect:** 事件解決 (刑事の証拠点 12/12、Michael と Alicia の逮捕)
-  - **Wishbringer:** 100/100 点 (願いを使わないルート)
+- All 27 target titles have been verified to play through to their endings on both **Python** and **Lua** targets (see `docs/playthroughs/` for walkthroughs). For titles with RNG-dependent events (such as Starcross and Cutthroats), the same command sequence may not always succeed on every run.
+  - **Zork I:** 350/350 points (Python: 385 moves / Lua: 397 moves)
+  - **Zork II:** 400/400 points (Python: 334 moves / Lua: 395 moves)
+  - **Zork III:** 7/7 points (Python: 230 moves / Lua: 228 moves)
+  - **A Mind Forever Voyaging (AMFV):** Part I–III & Epilogue completed (reached `ACKNOWLEDGEMENTS`)
+  - **Deadline:** Case solved (9/5 guilty verdict letter)
+  - **Enchanter:** 400/400 points (Python: 262 moves / Lua: 261 moves)
+  - **The Hitchhiker's Guide to the Galaxy:** 400/400 points (Python: 400 turns / Lua: 394 turns)
+  - **The Lurking Horror:** 100/100 points (`President of the Institute`, Python: 538 turns / Lua: 289 commands)
+  - **Moonmist:** Case solved (Red variation, arrest ending reached; 129 commands on both Python & Lua)
+  - **Planetfall:** 80/80 points (`Galactic Overlord`)
+  - **Sorcerer:** 400/400 points (Python: 396 moves / Lua: 396 moves)
+  - **Spellbreaker:** 600/600 points (Python: 589 moves / Lua: 591 moves)
+  - **Stationfall:** 80/80 points (`Intergalactic Mega-Hero`, Python: 412 commands / Lua: 438 commands)
+  - **Suspended:** 129 cycles, 29,000 damage (`Ranking: 1`, 114 commands on both Python & Lua)
+  - **Trinity:** 100/100 points (Python: 419 moves / Lua: 427 moves)
+  - **The Witness:** Case solved (Monica arrested & convicted + author summary; Python: 31 commands / Lua: 29 commands)
+  - **Ballyhoo:** 200/200 points
+  - **Bureaucracy:** 21/21 points (`Bureaucrat`, apology letter from the bank)
+  - **Cutthroats:** 250/250 points (`rich diver`)
+  - **Hollywood Hijinx:** 150/150 points
+  - **Infidel:** 400/400 points
+  - **Nord and Bert Couldn't Make Head or Tail of It:** Solved all 7 chapters with full scores, final chapter 14/14 points (`Key to the City`)
+  - **Plundered Hearts:** 25/25 points
+  - **Seastalker:** 75/100 points, defeated Thorpe's Sea Cat ending
+  - **Starcross:** 400/400 points (`Galactic Overlord`)
+  - **Suspect:** Case solved (12/12 detective evidence points, Michael and Alicia arrested)
+  - **Wishbringer:** 100/100 points (no-wishes route)
 
-  ただし、すべての場面や、通らなかった選択肢まで確認したわけではありません。
-- Sherlock: The Riddle of the Crown Jewels は、まだ変換に対応していません (`PROPDEF` のパターンと `PROPSPEC` が未対応)。
-- 条件が実行時の値に依存する `%<...>` には対応していません。`DEFMAC` は評価器で展開しますが、評価器の扱える MDL は 27 作品のマクロが使う範囲だけです (展開できない呼び出しは警告を出し、`ZilPy.py --macro-report` の一覧に載ります)。
-- ZIL のすべてのフォームに対応しているわけではありません。
-  未対応のフォームは、関数呼び出しとして出力されます。実行するには、ランタイム (`zilrt/`) に同名の関数が必要です。
-- プロパティ名は番号ではなく文字列で扱います。`LOW-DIRECTION` との大小比較は、「方向のプロパティか」という判定に置き換えています。
-- 同じ動詞の構文は、宣言と逆の順に並べます。コンパイル済みの Zork I (`zork1/zork1.zip`) の構文テーブルと同じ並びであることを確認しました (ほかの作品のコンパイル結果とは比べていません)。
-- Z-machine の仕様は、バージョン 3 を基本にしています。バージョン 4 以降 (EZIP) には暫定で対応しています。
-  - `<VERSION>` ではなく、主にゲームが定義する定数から辞書と出口の配置を判定します (`P-PSOFF` が 4 ならバージョン 3、6 ならバージョン 4 以降の辞書。`UEXIT` が 2 なら部屋をワードで持つ出口)。ゲームの実際のバージョンとは一致しないことがあります。
-  - Trinity と A Mind Forever Voyaging も通しプレイでエンディングまで確認済みです。
-  - 画面分割、効果音 (`SOUND` は何もしません)、1 文字入力などは、簡易的な実装です。上のウィンドウの内容は、1 文字入力を待つときにだけ、通常の出力に表示します (Bureaucracy の申込書やヒントのメニュー)。`INPUT` は 1 行を読み、1 文字ずつ返します (2 文字以上の行は最後に改行も返し、空行は改行だけを返します)。
-  - 版表示 (Release / Serial number) は、ランタイム共通の固定値です。
-- MCP サーバーの実行時エラーの表示に出す ZIL の呼び出しの並び (`ZIL call stack`) は、Lua 版では末尾呼び出しをしたルーチンが抜けます (Lua は末尾呼び出しの呼び出し元のフレームを残さないため)。
+  However, not every scene or unvisited branch has been tested.
+- Sherlock: The Riddle of the Crown Jewels is not yet supported (`PROPDEF` patterns and `PROPSPEC` are not implemented).
+- `%<...>` whose condition depends on runtime values is not supported. `DEFMAC` is expanded by the evaluator, which supports only the subset of MDL used by the 27 titles' macros (unexpandable calls emit a warning and appear in `ZilPy.py --macro-report`).
+- Not all ZIL forms are supported.
+  Unsupported forms are emitted as function calls; running them requires a matching function in the runtime (`zilrt/`).
+- Property names are handled as strings rather than numbers. Comparisons against `LOW-DIRECTION` are replaced with a check for whether the property is a direction.
+- Syntax entries for the same verb are ordered in reverse of their declaration order, verified to match the compiled Zork I (`zork1/zork1.zip`) syntax table (not compared against other compiled titles).
+- Z-machine support is based on version 3, with provisional support for version 4+ (EZIP).
+  - Dictionary and exit layouts are inferred primarily from game-defined constants rather than `<VERSION>` (`P-PSOFF` = 4 for v3, 6 for v4+ dictionary; `UEXIT` = 2 for word-sized room exits), which may not always match the game's nominal version.
+  - Trinity and A Mind Forever Voyaging have also been played through to their endings.
+  - Screen splitting, sound effects (`SOUND` is a no-op), and single-character input are simplified. Upper-window contents are printed to normal output only when waiting for single-character input (such as Bureaucracy's application form and hint menus). `INPUT` reads one line and returns characters one by one (lines of 2+ characters also return a trailing newline; empty lines return only a newline).
+  - Version display (Release / Serial number) uses fixed runtime values.
+- In the MCP server's runtime error output (`ZIL call stack`), the Lua backend omits routines that made tail calls (because Lua does not keep stack frames for tail-called callers).
 
-## 原作ソースの補正
+## Original Source Patches
 
-ZilPy は、どのソースにも同じ処理をします。作品ごとの特別扱いはしません。
+ZilPy processes all sources uniformly without per-title special cases.
 
-元の ZIL ソースそのものにバグや欠けがあり、ZilPy で変換すると動かない箇所は、`ZilSetup.py` が変換の前にソースを書き直します (`PATCHES`)。直す文字列がちょうど 1 か所にあるときだけ適用し、適用済みなら何もしません。想定と違う内容のファイルは、警告を出して変更しません。
+For bugs or omissions in the original ZIL sources that prevent transpiled code from running, `ZilSetup.py` patches the source before conversion (`PATCHES`). A patch is applied only when the target string appears in exactly one place, and is skipped if already applied. Files with unexpected contents emit a warning and are left untouched.
 
-| 作品 | ファイル | 補正の内容 |
+| Title | File | Patch |
 |---|---|---|
-| Bureaucracy | `parser.zil` | `665-4436` のような電話番号を数として読めず、電話をかけられなかったのを直す |
-| Bureaucracy | `places.zil` | 移動のコマンドで、方向を物として扱って住所を読まないようにする |
-| Infidel | `verbs.zil` | ピラミッドを掘り出したあとも掘ると、5 要素の表の外を読むので、最後のメッセージを使う |
-| Lurking Horror | `globals.zil` | 効果音のルーチン `SOUNDS` を、何もしないものにする (ZilPy は効果音を出しません) |
-| Nord and Bert | `parser.zil` | コンパイル版と同じく、どこにも置かれていない物も探す |
-| Nord and Bert | `tells.zil` | 公開されている版が古く、`PICK-NEXT`・`PICK-ONE`・`DPRINT`・`TELL` の書式指定子・`PROB` がないので足す (ルーチンは `j3.z4` から復元) |
-| Planetfall | `comptwo.zil` | 壊れた行を直す |
-| Planetfall、Suspect | `syntax.zil` | デバッグ用の構文 `Z = V-ESCAPE` を除き、`z` を `wait` の省略形に戻す |
-| Suspect | `goal.zil` | 廊下の番号 0 をエラーにして、最初の人物の移動で止まるのを直す |
-| Zork III | `3actions.zil` | `YUKS` の表に、`PICK-ONE` が使う先頭の 0 を足す |
+| Bureaucracy | `parser.zil` | Fixes inability to parse hyphenated phone numbers like `665-4436` as numbers |
+| Bureaucracy | `places.zil` | Prevents movement commands from treating directions as objects and reading addresses |
+| Infidel | `verbs.zil` | Uses the last message when digging after uncovering the pyramid, avoiding out-of-bounds read on a 5-element table |
+| Lurking Horror | `globals.zil` | Turns the `SOUNDS` routine into a no-op (ZilPy does not play sound effects) |
+| Nord and Bert | `parser.zil` | Searches unplaced objects as in the compiled release |
+| Nord and Bert | `tells.zil` | Adds `PICK-NEXT`, `PICK-ONE`, `DPRINT`, `TELL` format specifiers, and `PROB` missing from the older published source (restored from `j3.z4`) |
+| Planetfall | `comptwo.zil` | Fixes a broken line |
+| Planetfall, Suspect | `syntax.zil` | Removes debug syntax `Z = V-ESCAPE` so `z` remains an abbreviation for `wait` |
+| Suspect | `goal.zil` | Fixes corridor number 0 causing an error and halting the first character's movement |
+| Zork III | `3actions.zil` | Adds the leading `0` expected by `PICK-ONE` to the `YUKS` table |
 
-`ZilSetup.py` を使わずに `ZilPy.py` で直接変換すると、これらの補正はかかりません。
+Converting directly with `ZilPy.py` without `ZilSetup.py` does not apply these patches.
 
-## 作者
+## Author
 
-ZilPy は、同人サークル「物語記述機構 (The Instrumentality of Narrative Description)」の開発プロジェクト SpaceBeagle が開発しています。
+ZilPy is developed by SpaceBeagle, a project of the doujin circle "The Instrumentality of Narrative Description" (物語記述機構).
 
-## ライセンス
+## License
 
-ZilPy 自身のコード (`Zil*.py` など) は MIT ライセンスです (ルートの `LICENSE`、Copyright (c) 2026 SpaceBeagle)。
+ZilPy's own code (`Zil*.py`, etc.) is licensed under the MIT License (see `LICENSE` at the root, Copyright (c) 2026 SpaceBeagle).
 
-Zork I・II・III の ZIL ソース (`zork1/` など) とその変換結果 (`out/zork1/` など) は、Microsoft が MIT ライセンスで公開したものです (Copyright (c) 2025 Microsoft。各フォルダーの `LICENSE`)。
-ZORK などの名前は各権利者の商標であり、このプロジェクトは権利者とは関係のない非公式のものです。
+The ZIL sources for Zork I, II, and III (`zork1/`, etc.) and their converted outputs (`out/zork1/`, etc.) were released by Microsoft under the MIT License (Copyright (c) 2025 Microsoft; see `LICENSE` in each folder).
+Names such as ZORK are trademarks of their respective owners; this project is unofficial and unaffiliated with the rights holders.

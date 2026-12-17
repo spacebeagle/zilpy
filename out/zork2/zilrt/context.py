@@ -46,6 +46,7 @@ VOWELS = frozenset("aeiouAEIOU")
 # ヘッダーに格納する、V-VERSION が表示するリリース番号とシリアル番号
 # 保存ファイルの拡張子 (ゲームの名前に付ける)
 SAVE_SUFFIX = ".sav"
+JSON_SAVE_SUFFIX = ".sav.json"
 # テーブルの末尾を越えて書き込めるバイト数 (Table.write を参照)
 TABLE_OVERRUN_BYTES = 16
 RELEASE_NUMBER = 88
@@ -81,6 +82,11 @@ class IOState:
     embedded: bool = False
     save_file: _Path | None = None
     last_save_paths: dict[str, _Path] = _dataclasses.field(default_factory=dict)
+    last_json_save_paths: dict[str, _Path] = _dataclasses.field(default_factory=dict)
+    # JSON 差分セーブ (ホットリスタート用) の基準となる開始時の状態 (_link が記録する)
+    initial_json_baseline: dict[str, Any] | None = None
+    # 起動直後の最初の READ で環境変数 / CLI 引数による JSON 自動ロードを一度だけ試みる
+    hot_load_pending: bool = True
     capture: tuple[Any, list[str]] | None = None
     upper_window: bool = False
     # 上のウィンドウの画面 (行番号 -> 文字の並び。1 始まり) とカーソル (行, 桁)。
@@ -439,6 +445,9 @@ class GameContext:
                 is_object = zil_name is not None
                 if is_object == objects_first and name in self._pending:
                     getattr(self, name)
+        if self.io.initial_json_baseline is None:
+            with self.activate():
+                self.io.initial_json_baseline = capture_json_baseline()
         if not self.io.embedded and self.io.initial_snapshot is None:
             # 通常の起動で RESTART したときに戻る状態を保存する (組み込む側は自分で保存する)
             with self.activate():
@@ -488,6 +497,7 @@ from .objects import (  # noqa: E402  (呼ぶときにだけ要る名前。循�
     _init_object,
 )
 from .saves import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
+    capture_json_baseline,
     snapshot_state,
 )
 from .tables import (  # noqa: E402  (呼ぶときにだけ要る名前。循環 import を避けるため末尾で読む)
